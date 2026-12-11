@@ -38,19 +38,71 @@ def validate_live_previews(root, manifest):
         if path.suffix.lower() != '.html' or not path.is_file():
             raise ConfigError('Missing live preview HTML: ' + relative)
 
+def normalize_platforms(data, manifest):
+    raw = data.get('platforms')
+    if raw is None:
+        return None
+    if not isinstance(raw, list) or not raw:
+        raise ConfigError('Expected non-empty platforms list')
+    all_devices = [device['id'] for device in manifest['devices']]
+    device_set = set(all_devices)
+    seen = set()
+    platforms = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ConfigError('Invalid platform entry')
+        pid = identifier(item.get('id'))
+        if pid in seen:
+            raise ConfigError('Duplicate platform id: ' + pid)
+        seen.add(pid)
+        label = item.get('label')
+        if not isinstance(label, str) or not label.strip():
+            raise ConfigError('Platform requires a label: ' + pid)
+        if 'devices' in item and item['devices'] is not None:
+            if not isinstance(item['devices'], list) or not item['devices']:
+                raise ConfigError('Platform devices must be a non-empty list: ' + pid)
+            p_devices = []
+            for dev in item['devices']:
+                if dev not in device_set or dev in p_devices:
+                    raise ConfigError('Invalid platform device for ' + pid)
+                p_devices.append(dev)
+        else:
+            p_devices = list(all_devices)
+        platforms.append({'id': pid, 'label': label.strip(), 'devices': p_devices})
+    return platforms
+
 def validate_alpha_entry(root,entry):
     if not isinstance(entry,dict):
         raise ConfigError('Unknown implementation evidence device')
-    if entry.get('status')!='alpha' or entry.get('environment')!='simulator' or entry.get('result')!='passed':
-        raise ConfigError('Expected passing Alpha simulator evidence')
-    if any(not isinstance(entry.get(key),str) or not entry[key].strip() for key in ('build','summary')):
-        raise ConfigError('Alpha evidence requires a build and test summary')
-    screenshot=confined(root,entry.get('screenshot'))
-    if not screenshot.is_file() or screenshot.suffix.lower() not in {'.png','.jpg','.jpeg','.webp'}:
-        raise ConfigError('Missing or unsupported Alpha simulator screenshot')
-    if 'report' in entry and not confined(root,entry['report']).is_file():
-        raise ConfigError('Missing Alpha test report')
-    return screenshot
+    status = entry.get('status')
+    if status == 'alpha':
+        if entry.get('environment')!='simulator' or entry.get('result')!='passed':
+            raise ConfigError('Expected passing Alpha simulator evidence')
+        if any(not isinstance(entry.get(key),str) or not entry[key].strip() for key in ('build','summary')):
+            raise ConfigError('Alpha evidence requires a build and test summary')
+        screenshot=confined(root,entry.get('screenshot'))
+        if not screenshot.is_file() or screenshot.suffix.lower() not in {'.png','.jpg','.jpeg','.webp'}:
+            raise ConfigError('Missing or unsupported Alpha simulator screenshot')
+        if 'report' in entry and not confined(root,entry['report']).is_file():
+            raise ConfigError('Missing Alpha test report')
+        return screenshot
+    if status in {'done', 'implemented'}:
+        if any(not isinstance(entry.get(key),str) or not entry[key].strip() for key in ('build','summary')):
+            raise ConfigError('Development evidence requires a build and summary')
+        screenshot = None
+        if entry.get('screenshot') is not None:
+            screenshot=confined(root,entry.get('screenshot'))
+            if not screenshot.is_file() or screenshot.suffix.lower() not in {'.png','.jpg','.jpeg','.webp'}:
+                raise ConfigError('Missing or unsupported development screenshot')
+        if entry.get('report') is not None and not confined(root,entry['report']).is_file():
+            raise ConfigError('Missing development report')
+        return screenshot
+    raise ConfigError('Expected passing Alpha simulator evidence')
+
+def _validate_exclusion(exception, context):
+    if (not isinstance(exception,dict) or exception.get('kind') not in {'not_implemented','out_of_scope'}
+        or not isinstance(exception.get('reason'),str) or not exception['reason'].strip()):
+        raise ConfigError('Alpha exclusions require a reason: '+context)
 
 def validate_implementation_evidence(root, manifest):
     path=confined(root,'implementation-evidence.json')
@@ -60,26 +112,62 @@ def validate_implementation_evidence(root, manifest):
     if not isinstance(data,dict) or not isinstance(data.get('pages'),dict):
         raise ConfigError('Expected implementation evidence pages')
     devices={device['id'] for device in manifest['devices']}
+    platforms = normalize_platforms(data, manifest)
     exclusions=data.get('exclusions',{})
-    if not isinstance(exclusions,dict) or exclusions.keys()-data['pages'].keys():
-        raise ConfigError('Alpha exclusions must reference a registered page')
+    if platforms is None:
+        if not isinstance(exclusions,dict) or exclusions.keys()-data['pages'].keys():
+            raise ConfigError('Alpha exclusions must reference a registered page')
+        for page,entries in data['pages'].items():
+            if page not in manifest['states'] or not isinstance(entries,dict):
+                raise ConfigError('Unknown implementation evidence page')
+            excluded=exclusions.get(page,{})
+            if not isinstance(excluded,dict) or excluded.keys()-devices or excluded.keys()&entries.keys():
+                raise ConfigError('Invalid Alpha exclusions: '+page)
+            for exception in excluded.values():
+                _validate_exclusion(exception, page)
+            missing=devices-entries.keys()-excluded.keys()
+            if missing:
+                raise ConfigError('Missing Alpha simulator evidence for '+page+': '+', '.join(sorted(missing)))
+            for device,entry in entries.items():
+                if device not in devices:
+                    raise ConfigError('Unknown implementation evidence device')
+                validate_alpha_entry(root,entry)
+        return
+    applicable={dev:set() for dev in devices}
+    for plat in platforms:
+        for dev in plat['devices']:
+            applicable[dev].add(plat['id'])
+    if not isinstance(exclusions,dict) or exclusions.keys()-set(manifest['states']):
+        raise ConfigError('Development exclusions must reference a known page')
     for page,entries in data['pages'].items():
         if page not in manifest['states'] or not isinstance(entries,dict):
             raise ConfigError('Unknown implementation evidence page')
-        excluded=exclusions.get(page,{})
-        if not isinstance(excluded,dict) or excluded.keys()-devices or excluded.keys()&entries.keys():
-            raise ConfigError('Invalid Alpha exclusions: '+page)
-        for exception in excluded.values():
-            if (not isinstance(exception,dict) or exception.get('kind') not in {'not_implemented','out_of_scope'}
-                or not isinstance(exception.get('reason'),str) or not exception['reason'].strip()):
-                raise ConfigError('Alpha exclusions require a reason: '+page)
-        missing=devices-entries.keys()-excluded.keys()
-        if missing:
-            raise ConfigError('Missing Alpha simulator evidence for '+page+': '+', '.join(sorted(missing)))
         for device,entry in entries.items():
             if device not in devices:
                 raise ConfigError('Unknown implementation evidence device')
-            validate_alpha_entry(root,entry)
+            if not isinstance(entry,dict) or not isinstance(entry.get('platforms'),dict):
+                raise ConfigError('Expected platform entries for '+page+' / '+device)
+            for pid,dev_entry in entry['platforms'].items():
+                if pid not in applicable[device]:
+                    raise ConfigError('Unknown or inapplicable platform '+str(pid)+' for '+device)
+                validate_alpha_entry(root,dev_entry)
+    for page,dev_map in exclusions.items():
+        if not isinstance(dev_map,dict) or dev_map.keys()-devices:
+            raise ConfigError('Invalid development exclusions: '+page)
+        page_entries=data['pages'].get(page,{})
+        for device,exc in dev_map.items():
+            if not isinstance(exc,dict):
+                raise ConfigError('Invalid development exclusions: '+page)
+            passing=set(page_entries.get(device,{}).get('platforms',{}).keys()) if isinstance(page_entries.get(device),dict) else set()
+            if 'platforms' in exc:
+                if not isinstance(exc['platforms'],dict) or exc['platforms'].keys()-applicable[device] or exc['platforms'].keys()&passing:
+                    raise ConfigError('Invalid platform exclusions: '+page+' / '+device)
+                for exception in exc['platforms'].values():
+                    _validate_exclusion(exception, page)
+            else:
+                if passing:
+                    raise ConfigError('Invalid platform exclusions: '+page+' / '+device)
+                _validate_exclusion(exc, page)
 
 class Project:
     def __init__(self, filename):
@@ -139,15 +227,31 @@ class Project:
         if require_alpha:
             from .implementation import implementation_report
             report=implementation_report(self,ident)
-            missing_pages=[page for page in manifest['states'] if page not in report['pages']]
-            if missing_pages:
-                raise ConfigError(f'Alpha 开发验收未完成：{len(missing_pages)} 个页面未登记有效测试或范围例外：'
-                                  +', '.join(missing_pages[:8]))
-            devices={device['id'] for device in manifest['devices']}
-            for page,entries in report['pages'].items():
-                missing=devices-entries.keys()-report['exclusions'][page].keys()
-                if missing:
-                    raise ConfigError('Alpha 开发验收未完成，待重测：'+page+' / '+', '.join(sorted(missing)))
+            platforms=report.get('platforms')
+            if platforms:
+                missing_items=[]
+                for page in manifest['states']:
+                    page_entries=report['pages'].get(page,{})
+                    page_exclusions=report['exclusions'].get(page,{})
+                    for plat in platforms:
+                        for device in plat['devices']:
+                            done=plat['id'] in page_entries.get(device,{}).get('platforms',{})
+                            excl=plat['id'] in page_exclusions.get(device,{}).get('platforms',{})
+                            if not done and not excl:
+                                missing_items.append(f'{page}/{device}/{plat["id"]}')
+                if missing_items:
+                    raise ConfigError(f'开发进度验收未完成：{len(missing_items)} 项未登记有效进度或范围例外：'
+                                      +', '.join(missing_items[:8]))
+            else:
+                missing_pages=[page for page in manifest['states'] if page not in report['pages']]
+                if missing_pages:
+                    raise ConfigError(f'Alpha 开发验收未完成：{len(missing_pages)} 个页面未登记有效测试或范围例外：'
+                                      +', '.join(missing_pages[:8]))
+                devices={device['id'] for device in manifest['devices']}
+                for page,entries in report['pages'].items():
+                    missing=devices-entries.keys()-report['exclusions'][page].keys()
+                    if missing:
+                        raise ConfigError('Alpha 开发验收未完成，待重测：'+page+' / '+', '.join(sorted(missing)))
         for device in manifest['devices']:
             for state in manifest['states']:
                 if not self.image(ident,state,device['id']).is_file():raise ConfigError('Missing image: '+device['id']+'/'+state)

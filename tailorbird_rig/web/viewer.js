@@ -34,7 +34,7 @@ var C,state,device,draw,resolveState,RIG;
   const stats=document.createElement('span'),review=document.createElement('span'),test=document.createElement('span');
   const label=document.createElement('span');label.textContent=button.textContent;
   stats.className='page-row-progress';review.className='page-review-percent';test.className='page-development-percent';
-  review.textContent='0%';test.textContent='测试 0%';
+  review.textContent='0%';test.textContent='开发 0%';
   stats.append(review,test);button.replaceChildren(stats,label);
   showPageDevelopment(button);
  }
@@ -43,12 +43,16 @@ var C,state,device,draw,resolveState,RIG;
   $('[data-doc=technical]').href='/assets/page-doc.html?'+query;
   $('#handoff-download').href='/api/handoff?'+query+'&format=markdown';
  }
- let implementation={};
+ let implementation={},implementationExclusions={},implementationPlatforms=null;
  const developmentByPage=new Map();
  const developmentProgress=document.createElement('div');
  developmentProgress.id='development-test-progress';
- developmentProgress.innerHTML='<div class="overall-review-label"><span>开发测试进度</span><strong>—</strong></div><progress aria-label="开发测试进度" hidden></progress><small role="status">正在读取测试证据…</small>';
+ developmentProgress.innerHTML='<div class="overall-review-label"><span>开发进度</span><strong>—</strong></div><progress aria-label="开发进度" hidden></progress><small role="status">正在读取开发进度…</small><div class="platform-progress-list" hidden></div>';
  $('#review-progress').append(developmentProgress);
+ const pageDevelopmentSummary=document.createElement('div');
+ pageDevelopmentSummary.id='page-development-summary';
+ pageDevelopmentSummary.hidden=true;
+ $('#review-progress').append(pageDevelopmentSummary);
  function evidenceUrl(path,revision=RIG.revision){
   if(typeof path!=='string'||path.includes('\\'))return null;
   const parts=path.split('/');
@@ -128,8 +132,26 @@ var C,state,device,draw,resolveState,RIG;
  function alphaEvidence(page,id){
   return implementation[page]?.[id];
  }
+ function platformEntry(page,id,pid){
+  return implementation[page]?.[id]?.platforms?.[pid]||null;
+ }
+ function platformExclusion(page,id,pid){
+  return implementationExclusions[page]?.[id]?.platforms?.[pid]||null;
+ }
+ function comparisonEntry(page,id){
+  const entry=alphaEvidence(page,id);
+  if(!entry)return null;
+  if(implementationPlatforms){
+   for(const plat of implementationPlatforms){
+    const item=entry.platforms?.[plat.id];
+    if(item?.screenshot)return item;
+   }
+   return null;
+  }
+  return entry.screenshot?entry:null;
+ }
  function showComparison(){
-  const entry=alphaEvidence(state,device);
+  const entry=comparisonEntry(state,device);
   const screenshot=entry&&evidenceUrl(entry.screenshot,entry.revision);
   comparison.hidden=!screenshot;
   workspace.classList.toggle('has-comparison',Boolean(screenshot));
@@ -143,27 +165,73 @@ var C,state,device,draw,resolveState,RIG;
   }
  }
  function showDevelopmentProgress(exclusions){
-  let passed=0,excluded=0;
-  for(const page of C.states){
-   let pagePassed=0,pageExcluded=0;
-   for(const {id} of C.devices){
-    if(alphaEvidence(page,id)){pagePassed++;continue}
-    const exception=exclusions?.[page]?.[id];
-    if(['not_implemented','out_of_scope'].includes(exception?.kind)&&
-       typeof exception.reason==='string'&&exception.reason.trim())pageExcluded++;
+  implementationExclusions=exclusions||{};
+  let passed=0,excluded=0,total=0;
+  const platformTotals=new Map();
+  if(implementationPlatforms){
+   for(const plat of implementationPlatforms)platformTotals.set(plat.id,{plat,passed:0,excluded:0,total:0});
+   for(const page of C.states){
+    let pagePassed=0,pageExcluded=0,pageTotal=0;
+    const byPlatform=[];
+    for(const plat of implementationPlatforms){
+     let pPassed=0,pExcluded=0;
+     for(const devId of plat.devices){
+      pageTotal++;
+      const agg=platformTotals.get(plat.id);
+      agg.total++;
+      if(platformEntry(page,devId,plat.id)){pagePassed++;pPassed++;agg.passed++;continue}
+      const exc=platformExclusion(page,devId,plat.id);
+      if(['not_implemented','out_of_scope'].includes(exc?.kind)&&typeof exc.reason==='string'&&exc.reason.trim()){
+       pageExcluded++;pExcluded++;agg.excluded++;
+      }
+     }
+     byPlatform.push({id:plat.id,label:plat.label,passed:pPassed,total:plat.devices.length,excluded:pExcluded});
+    }
+    developmentByPage.set(page,{passed:pagePassed,total:pageTotal,excluded:pageExcluded,byPlatform});
+    passed+=pagePassed;excluded+=pageExcluded;total+=pageTotal;
    }
-   developmentByPage.set(page,{passed:pagePassed,total:C.devices.length,excluded:pageExcluded});
-   passed+=pagePassed;excluded+=pageExcluded;
+  }else{
+   for(const page of C.states){
+    let pagePassed=0,pageExcluded=0;
+    for(const {id} of C.devices){
+     if(alphaEvidence(page,id)){pagePassed++;continue}
+     const exception=exclusions?.[page]?.[id];
+     if(['not_implemented','out_of_scope'].includes(exception?.kind)&&
+        typeof exception.reason==='string'&&exception.reason.trim())pageExcluded++;
+    }
+    developmentByPage.set(page,{passed:pagePassed,total:C.devices.length,excluded:pageExcluded});
+    passed+=pagePassed;excluded+=pageExcluded;
+   }
+   total=C.states.length*C.devices.length;
   }
   for(const button of $('#states').querySelectorAll('button[data-page]'))showPageDevelopment(button);
-  const total=C.states.length*C.devices.length;
   const percent=developmentPercent(passed,total);
   developmentProgress.querySelector('strong').textContent=total?percent+'%':'—';
   const bar=developmentProgress.querySelector('progress');
   bar.hidden=!total;
   if(total){bar.max=total;bar.value=passed}
-  const label=passed+' / '+total+' 个页面 × 机型已通过';
-  developmentProgress.querySelector('small').textContent=label+(excluded?' · 本期范围例外 '+excluded+' 个':'');
+  const label=implementationPlatforms?`${passed} / ${total} 项已开发`:`${passed} / ${total} 个页面 × 机型已开发`;
+  developmentProgress.querySelector('small').textContent=label+(excluded?` · 本期范围例外 ${excluded} ${implementationPlatforms?'项':'个'}`:'');
+  const platList=developmentProgress.querySelector('.platform-progress-list');
+  platList.replaceChildren();
+  if(implementationPlatforms&&implementationPlatforms.length){
+   platList.hidden=false;
+   for(const {plat,passed:pPassed,total:pTotal,excluded:pExcluded} of platformTotals.values()){
+    const row=document.createElement('div');row.className='platform-progress-row';row.dataset.platform=plat.id;
+    const pct=developmentPercent(pPassed,pTotal);
+    const head=document.createElement('div');head.className='platform-progress-head';
+    const name=document.createElement('span');name.textContent=plat.label;
+    const val=document.createElement('strong');val.textContent=`${pct}% (${pPassed}/${pTotal})`;
+    head.append(name,val);
+    const prog=document.createElement('progress');prog.max=pTotal||1;prog.value=pPassed;prog.setAttribute('aria-label',plat.label+'开发进度');
+    row.append(head,prog);
+    if(pExcluded){const note=document.createElement('small');note.textContent=`例外 ${pExcluded} 项`;row.append(note)}
+    platList.append(row);
+   }
+  }else{
+   platList.hidden=true;
+  }
+  renderPageDevelopmentSummary();
  }
  function developmentPercent(passed,total){
   if(!total)return 0;
@@ -172,49 +240,158 @@ var C,state,device,draw,resolveState,RIG;
  function showPageDevelopment(button){
   const progress=developmentByPage.get(button.dataset.page);
   if(!progress)return;
-  const {passed,total,excluded}=progress,percent=developmentPercent(passed,total);
+  const {passed,total,excluded,byPlatform}=progress,percent=developmentPercent(passed,total);
   const label=button.querySelector('.page-development-percent');
-  label.textContent='测试 '+percent+'%';
-  label.title=passed+' / '+total+' 个机型已通过'+(excluded?' · 本期范围例外 '+excluded+' 个':'');
+  label.textContent='开发 '+percent+'%';
+  if(byPlatform){
+   const breakdown=byPlatform.map(p=>`${p.label} ${p.passed}/${p.total}`).join(' · ');
+   label.title=`已开发 ${passed} / ${total}（${breakdown}）`+(excluded?` · 本期范围例外 ${excluded} 项`:'');
+  }else{
+   label.title=passed+' / '+total+' 个机型已开发'+(excluded?' · 本期范围例外 '+excluded+' 个':'');
+  }
   button.style.setProperty('--development-progress',percent+'%');
  }
- function decorateDevices(){
-  for(const control of $('#devices').querySelectorAll('button[data-device]')){
-   const entry=alphaEvidence(state,control.dataset.device);
-   if(!entry||control.closest('.device-evidence'))continue;
-   const screenshot=evidenceUrl(entry.screenshot,entry.revision);
-   const wrapper=document.createElement('div');wrapper.className='device-evidence';
-   const badge=document.createElement('span');badge.className='device-alpha';badge.textContent='Alpha';
-   badge.setAttribute('aria-hidden','true');control.append(badge);control.removeAttribute('title');
-   const report=document.createElement('div');report.className='device-report';
-   const title=document.createElement('strong');title.textContent='Alpha · 模拟器测试报告';
-   const summary=document.createElement('p');summary.textContent=entry.summary;
-   const build=document.createElement('small');build.textContent='测试通过 · 构建 '+entry.build;
-   const image=document.createElement('img');image.alt='模拟器截图';
-   const reportUrl=evidenceUrl(entry.report,entry.revision),link=document.createElement('a');link.href=reportUrl||screenshot;
-   link.target='_blank';link.rel='noopener';link.textContent=reportUrl?'打开完整报告 ↗':'查看原始截图 ↗';
-   report.append(title,build,image,summary,link);
-   report.id='device-report-'+control.dataset.device;
-   control.setAttribute('aria-describedby',report.id);
-   control.replaceWith(wrapper);wrapper.append(control,report);
-   function positionReport(){
-    delete wrapper.dataset.dismissed;
-    const rect=wrapper.getBoundingClientRect();
-    const width=Math.min(320,window.innerWidth-24);
-    const left=Math.max(12,Math.min(rect.left,window.innerWidth-width-12));
-    report.style.setProperty('--report-shift',(left-rect.left)+'px');
-    const below=window.innerHeight-rect.bottom,above=rect.top;
-    wrapper.classList.toggle('report-above',below<360&&above>below);
-    report.style.setProperty('--report-height',Math.max(80,Math.min(430,Math.max(above,below)-12))+'px');
-    if(!image.hasAttribute('src'))image.src=screenshot;
+ function renderPageDevelopmentSummary(){
+  if(!implementationPlatforms||!implementationPlatforms.length){
+   pageDevelopmentSummary.hidden=true;pageDevelopmentSummary.replaceChildren();return;
+  }
+  const progress=developmentByPage.get(state);
+  const percent=progress?developmentPercent(progress.passed,progress.total):0;
+  pageDevelopmentSummary.hidden=false;
+  pageDevelopmentSummary.replaceChildren();
+  const header=document.createElement('div');header.className='overall-review-label';
+  const title=document.createElement('span');title.textContent='当前页开发进度';
+  const pct=document.createElement('strong');pct.textContent=percent+'%';
+  header.append(title,pct);
+  pageDevelopmentSummary.append(header);
+  const deviceNames=new Map(C.devices.map(d=>[d.id,d.name||d.id]));
+  const grid=document.createElement('div');grid.className='page-platform-matrix';
+  for(const plat of implementationPlatforms){
+   const row=document.createElement('div');row.className='page-platform-row';row.dataset.platform=plat.id;
+   const platLabel=document.createElement('span');platLabel.className='page-platform-name';platLabel.textContent=plat.label;
+   const chips=document.createElement('div');chips.className='page-platform-devices';
+   for(const devId of plat.devices){
+    const done=platformEntry(state,devId,plat.id);
+    const exc=platformExclusion(state,devId,plat.id);
+    const chip=document.createElement('button');chip.type='button';
+    chip.className='page-dev-chip '+(done?'is-done':exc?'is-excluded':'is-pending');
+    if(devId===device)chip.classList.add('is-current');
+    chip.textContent=(done?'✓ ':exc?'− ':'')+deviceNames.get(devId);
+    chip.title=done?`${plat.label} · ${deviceNames.get(devId)}：已开发（${done.build}）\n${done.summary}`
+      :exc?`${plat.label} · ${deviceNames.get(devId)}：范围例外（${exc.reason}）`
+      :`${plat.label} · ${deviceNames.get(devId)}：待开发`;
+    chip.onclick=()=>{$('#error').textContent='';device=devId;draw()};
+    chips.append(chip);
    }
-   wrapper.addEventListener('pointerenter',positionReport);
-   wrapper.addEventListener('focusin',positionReport);
-   wrapper.addEventListener('keydown',event=>{
-    if(event.key==='Escape'&&wrapper.dataset.dismissed!=='true'){
-     event.stopPropagation();control.focus({preventScroll:true});wrapper.dataset.dismissed='true';
+   row.append(platLabel,chips);
+   grid.append(row);
+  }
+  pageDevelopmentSummary.append(grid);
+ }
+ function attachReportPopup(control,report,lazyImages){
+  const wrapper=document.createElement('div');wrapper.className='device-evidence';
+  report.id='device-report-'+control.dataset.device;
+  control.setAttribute('aria-describedby',report.id);
+  control.removeAttribute('title');
+  control.replaceWith(wrapper);wrapper.append(control,report);
+  function positionReport(){
+   delete wrapper.dataset.dismissed;
+   const rect=wrapper.getBoundingClientRect();
+   const width=Math.min(340,window.innerWidth-24);
+   const left=Math.max(12,Math.min(rect.left,window.innerWidth-width-12));
+   report.style.setProperty('--report-shift',(left-rect.left)+'px');
+   const below=window.innerHeight-rect.bottom,above=rect.top;
+   wrapper.classList.toggle('report-above',below<360&&above>below);
+   report.style.setProperty('--report-height',Math.max(80,Math.min(430,Math.max(above,below)-12))+'px');
+   for(const {img,src} of lazyImages){if(!img.hasAttribute('src')&&src)img.src=src}
+  }
+  wrapper.addEventListener('pointerenter',positionReport);
+  wrapper.addEventListener('focusin',positionReport);
+  wrapper.addEventListener('keydown',event=>{
+   if(event.key==='Escape'&&wrapper.dataset.dismissed!=='true'){
+    event.stopPropagation();control.focus({preventScroll:true});wrapper.dataset.dismissed='true';
+   }
+  });
+ }
+ function decorateDevices(){
+  const deviceNames=new Map(C.devices.map(d=>[d.id,d.name||d.id]));
+  for(const control of $('#devices').querySelectorAll('button[data-device]')){
+   if(control.closest('.device-evidence'))continue;
+   const devId=control.dataset.device;
+   if(implementationPlatforms){
+    const applicable=implementationPlatforms.filter(p=>p.devices.includes(devId));
+    if(!applicable.length)continue;
+    const badges=document.createElement('span');badges.className='device-platforms';badges.setAttribute('aria-hidden','true');
+    const report=document.createElement('div');report.className='device-report';
+    const title=document.createElement('strong');title.textContent='开发进度 · '+(deviceNames.get(devId)||devId);
+    report.append(title);
+    const lazyImages=[];
+    for(const plat of applicable){
+     const entry=platformEntry(state,devId,plat.id);
+     const exc=platformExclusion(state,devId,plat.id);
+     const badge=document.createElement('span');
+     badge.className='device-platform '+(entry?'device-alpha is-done':exc?'is-excluded':'is-pending');
+     badge.dataset.platform=plat.id;
+     badge.textContent=plat.label;
+     badges.append(badge);
+     const item=document.createElement('div');item.className='device-report-platform '+(entry?'is-done':exc?'is-excluded':'is-pending');
+     const head=document.createElement('div');head.className='device-report-platform-head';
+     const name=document.createElement('strong');name.textContent=plat.label;
+     const status=document.createElement('span');
+     status.textContent=entry?'已开发':exc?'本期范围例外':'待开发';
+     head.append(name,status);
+     item.append(head);
+     if(entry){
+      const build=document.createElement('small');build.textContent='已开发 · 构建 '+entry.build;
+      const summary=document.createElement('p');summary.textContent=entry.summary;
+      item.append(build,summary);
+      const screenshot=entry.screenshot?evidenceUrl(entry.screenshot,entry.revision):null;
+      const reportUrl=entry.report?evidenceUrl(entry.report,entry.revision):null;
+      if(screenshot){
+       const img=document.createElement('img');img.alt=plat.label+' · 模拟器截图';
+       lazyImages.push({img,src:screenshot});item.append(img);
+      }
+      if(reportUrl||screenshot){
+       const link=document.createElement('a');link.href=reportUrl||screenshot;link.target='_blank';link.rel='noopener';
+       link.textContent=reportUrl?'打开完整报告 ↗':'查看原始截图 ↗';
+       item.append(link);
+      }
+     }else if(exc){
+      const reason=document.createElement('p');reason.textContent=exc.reason;
+      item.append(reason);
+     }else{
+      const note=document.createElement('small');note.textContent='尚未完成此端开发';
+      item.append(note);
+     }
+     report.append(item);
     }
-   });
+    control.append(badges);
+    attachReportPopup(control,report,lazyImages);
+    continue;
+   }
+   const entry=alphaEvidence(state,devId);
+   if(!entry)continue;
+   const screenshot=entry.screenshot?evidenceUrl(entry.screenshot,entry.revision):null;
+   const badge=document.createElement('span');badge.className='device-alpha';badge.textContent='已开发';
+   badge.setAttribute('aria-hidden','true');control.append(badge);
+   const report=document.createElement('div');report.className='device-report';
+   const title=document.createElement('strong');title.textContent=screenshot?'开发进度 · 模拟器报告':'开发进度 · 已开发';
+   const summary=document.createElement('p');summary.textContent=entry.summary;
+   const build=document.createElement('small');build.textContent='已开发 · 构建 '+entry.build;
+   const lazyImages=[];
+   report.append(title,build);
+   if(screenshot){
+    const img=document.createElement('img');img.alt='模拟器截图';
+    lazyImages.push({img,src:screenshot});report.append(img);
+   }
+   report.append(summary);
+   const reportUrl=entry.report?evidenceUrl(entry.report,entry.revision):null;
+   if(reportUrl||screenshot){
+    const link=document.createElement('a');link.href=reportUrl||screenshot;
+    link.target='_blank';link.rel='noopener';link.textContent=reportUrl?'打开完整报告 ↗':'查看原始截图 ↗';
+    report.append(link);
+   }
+   attachReportPopup(control,report,lazyImages);
   }
  }
  draw=function(){
@@ -231,6 +408,7 @@ var C,state,device,draw,resolveState,RIG;
   showComparison();
   updatePreview(d);
   updatePageDocs();
+  renderPageDevelopmentSummary();
  };
  const arrows={ArrowUp:['#states [data-page]',-1],ArrowDown:['#states [data-page]',1],
                ArrowLeft:['#devices [data-device]',-1],ArrowRight:['#devices [data-device]',1]};
@@ -265,9 +443,10 @@ var C,state,device,draw,resolveState,RIG;
   if(!r.ok)throw Error();
   return r.json();
  }).then(data=>{
+  implementationPlatforms=Array.isArray(data?.platforms)&&data.platforms.length?data.platforms:null;
   implementation=data?.pages||{};showDevelopmentProgress(data?.exclusions);decorateDevices();
   showComparison();showPreviewMode();
- }).catch(()=>{developmentProgress.querySelector('small').textContent='暂时无法读取测试证据'});
+ }).catch(()=>{developmentProgress.querySelector('small').textContent='暂时无法读取开发进度'});
  // Follow the latest revision in this tab; explicitly selected historical revisions remain pinned.
  setInterval(async()=>{if(params.has('revision'))return;try{const r=await fetch('/api/project',{cache:'no-store'});if(!r.ok)return;const next=await r.json();if(next.revision!==RIG.revision)location.reload()}catch{}},3000);
 })().catch(e=>document.querySelector('#error').textContent=e.message);

@@ -36,7 +36,7 @@ const check=(name,pass)=>{checks.push({name,pass});if(!pass)throw Error(name)};
  browser=await chromium.launch({headless:true,...(process.env.CHROME_EXECUTABLE?{executablePath:process.env.CHROME_EXECUTABLE}:{})});const context=await browser.newContext(),p=await context.newPage(),errors=[];p.on('pageerror',e=>errors.push(e.message));await p.setViewportSize({width:1600,height:1050});await p.goto(base);await p.locator('#page-check-confirm:enabled').waitFor();await p.locator('#image').evaluate(i=>i.decode());
  check('seven fixed device/form options',await p.locator('#devices button').count()===7);
  const development=p.locator('#development-test-progress');
- await development.getByText('1 / 21 个页面 × 机型已通过 · 本期范围例外 6 个').waitFor();
+ await development.getByText('1 / 21 个页面 × 机型已开发 · 本期范围例外 6 个').waitFor();
  await p.locator('#review-panel #overall-review-progress + #development-test-progress').waitFor();
  check('development progress sits below design progress and counts all devices in coverage',
   await development.locator('strong').textContent()==='4.8%'&&await development.locator('progress').evaluate(bar=>bar.value===1&&bar.max===21));
@@ -91,7 +91,7 @@ const check=(name,pass)=>{checks.push({name,pass});if(!pass)throw Error(name)};
  const simulatorReport=p.locator('#device-report-phone-a');
  await simulatorReport.getByText('表单提交流程已验证').waitFor();
  await simulatorReport.locator('img').evaluate(img=>img.decode());
- check('device hover shows screenshot and simulator result',await simulatorReport.getByText('测试通过 · 构建 fixture.1').isVisible());
+ check('device hover shows screenshot and simulator result',await simulatorReport.getByText('已开发 · 构建 fixture.1').isVisible());
  await p.locator('#states [data-page="form"]').hover();
  await alphaDevice.focus();
  check('keyboard focus also opens simulator report',await simulatorReport.isVisible());
@@ -100,9 +100,9 @@ const check=(name,pass)=>{checks.push({name,pass});if(!pass)throw Error(name)};
  await p.locator('#page-check-all').click();
  const confirmedForm=formRow.and(p.locator('[data-check="confirmed"]'));
  await confirmedForm.waitFor();
- check('design confirmation fills the upper half independently of the dark green test progress below',
+ check('design confirmation fills the upper half independently of the dark green development progress below',
   await confirmedForm.evaluate(button=>button.querySelector('.page-review-percent').textContent==='100%'&&
-    button.querySelector('.page-development-percent').textContent==='测试 14.3%'&&
+    button.querySelector('.page-development-percent').textContent==='开发 14.3%'&&
     getComputedStyle(button).backgroundImage.includes('rgb(38, 129, 79) 100%')&&
     getComputedStyle(button).backgroundImage.includes('rgb(16, 75, 52) 14.3%')&&
     getComputedStyle(button).backgroundPositionY==='0%, 100%'));
@@ -318,9 +318,9 @@ const check=(name,pass)=>{checks.push({name,pass});if(!pass)throw Error(name)};
  </script>`);
  cp.execFileSync(python,['-m','tailorbird_rig','publish',config,'--revision','v5','--root',liveRoot],{cwd:root});
  await p.goto(base+'/?revision=v5#form@phone-a');
- await p.locator('#development-test-progress').getByText('0 / 21 个页面 × 机型已通过').waitFor();
- check('a changed form preview clears Alpha and comparison despite copied evidence',
-  await p.locator('#devices .device-alpha').count()===0&&!await comparison.isVisible()&&await formRow.locator('.page-development-percent').textContent()==='测试 0%');
+ await p.locator('#development-test-progress').getByText('0 / 21 个页面 × 机型已开发').waitFor();
+ check('a changed form preview clears development badge and comparison despite copied evidence',
+  await p.locator('#devices .device-alpha').count()===0&&!await comparison.isVisible()&&await formRow.locator('.page-development-percent').textContent()==='开发 0%');
  const live=p.frameLocator('.live-preview-frame'),tryAction=live.getByRole('button',{name:'Try action'});
  await tryAction.click();
  const logicalWidth=id=>Math.ceil(coverage.devices.find(d=>d.id===id).w);
@@ -381,7 +381,38 @@ const check=(name,pass)=>{checks.push({name,pass});if(!pass)throw Error(name)};
  await p.locator('#devices [data-device="phone-a"] .device-alpha').waitFor();
  check('updating development evidence and refreshing keeps the human design confirmation',
   await formRow.locator('.page-review-percent').textContent()===acceptedPercent&&
-  await formRow.locator('.page-development-percent').textContent()==='测试 14.3%');
+  await formRow.locator('.page-development-percent').textContent()==='开发 14.3%');
+ // Multi-platform (3 platforms x devices) development progress view.
+ fs.writeFileSync(evidencePath,JSON.stringify({
+  platforms:[
+   {id:'harmonyos',label:'鸿蒙',devices:['phone-a','fold-a-closed','fold-a-open']},
+   {id:'ios',label:'iOS',devices:['phone-b','fold-b-closed','fold-b-open']},
+   {id:'android',label:'安卓',devices:['phone-a']}
+  ],
+  pages:{
+   form:{
+    'phone-a':{platforms:{
+     harmonyos:{status:'done',build:'hm.1',summary:'鸿蒙直板已开发'},
+     android:{status:'done',build:'an.1',summary:'安卓直板已开发'}
+    }},
+    'phone-b':{platforms:{
+     ios:{status:'done',build:'ios.1',summary:'iOS 直板已开发'}
+    }}
+   }
+  }
+ }));
+ await p.reload();
+ await p.locator('#page-development-summary').waitFor();
+ check('multi-platform progress renders per-platform bars, page matrix and device badges',
+  await formRow.locator('.page-development-percent').textContent()==='开发 42.9%'&&
+  await p.locator('#development-test-progress .platform-progress-row').count()===3&&
+  await p.locator('#devices [data-device="phone-a"] .device-platform.is-done').count()===2&&
+  await p.locator('#devices [data-device="phone-b"] .device-platform.is-done').count()===1&&
+  await p.locator('#page-development-summary .page-dev-chip.is-done').count()===3);
+ await p.locator('#devices [data-device="phone-a"]').hover();
+ await p.locator('#device-report-phone-a').getByText('安卓直板已开发').waitFor();
+ check('multi-platform hover popup lists each platform status on the device',
+  await p.locator('#device-report-phone-a').getByText('鸿蒙直板已开发').isVisible());
  await p.locator('#states [data-page="welcome"]').click();
  check('ordinary design pages have no live canvas controls',await p.locator('.live-preview-frame').count()===0&&!(await p.locator('.live-preview-tools').isVisible()));
  for(const width of [980,390]){await p.setViewportSize({width,height:844});check('responsive workspace '+width,await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))}

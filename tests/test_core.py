@@ -241,6 +241,54 @@ class CoreTests(unittest.TestCase):
   atomic(evidence,{'pages':{'welcome':pages['welcome']}})
   self.assertEqual(len(implementation_report(project,'v2')['pages']['welcome']),len(devices))
   self.assertGreater(project.validate_assets(require_alpha=True),0)
+ def test_multi_platform_development_progress_and_invalidation(self):
+  from tailorbird_rig.implementation import implementation_report
+  v1,manifest=Project(self.config).revision('v1')
+  platforms=[
+   {'id':'harmonyos','label':'鸿蒙','devices':['phone-a','fold-a-closed','fold-a-open']},
+   {'id':'ios','label':'iOS','devices':['phone-b','fold-b-closed','fold-b-open']},
+   {'id':'android','label':'安卓','devices':['phone-a']},
+  ]
+  done=lambda b,s:{'status':'done','build':b,'summary':s}
+  data={
+   'platforms':platforms,
+   'pages':{
+    'form':{
+     'phone-a':{'platforms':{'harmonyos':done('hm.1','鸿蒙直板完成'),'android':done('an.1','安卓直板完成')}},
+     'phone-b':{'platforms':{'ios':done('ios.1','iOS 直板完成')}},
+    }
+   },
+   'exclusions':{
+    'form':{'fold-a-open':{'platforms':{'harmonyos':{'kind':'out_of_scope','reason':'暂不适配展开态'}}}}
+   }
+  }
+  atomic(v1/'implementation-evidence.json',data)
+  project=Project(self.config)
+  self.assertGreater(project.validate_assets(),0)
+  report=implementation_report(project,'v1')
+  self.assertEqual([p['id'] for p in report['platforms']],['harmonyos','ios','android'])
+  self.assertEqual(set(report['pages']['form']['phone-a']['platforms']),{'harmonyos','android'})
+  self.assertEqual(report['exclusions']['form']['fold-a-open']['platforms']['harmonyos']['kind'],'out_of_scope')
+  with self.assertRaisesRegex(ValueError,'开发进度验收未完成'):
+   project.validate_assets(require_alpha=True)
+  # Inapplicable platform on device is rejected.
+  bad=json.loads((v1/'implementation-evidence.json').read_text())
+  bad['pages']['form']['phone-b']['platforms']['harmonyos']=done('hm.1','invalid')
+  atomic(v1/'implementation-evidence.json',bad)
+  with self.assertRaisesRegex(ValueError,'Unknown or inapplicable platform'):
+   project.validate_assets()
+  atomic(v1/'implementation-evidence.json',data)
+  # Changing phone-a image invalidates phone-a across platforms while preserving phone-b (including inheritance).
+  v2=self.root/'designs/v2';shutil.copytree(v1,v2)
+  shutil.copyfile(v2/'screens/phone-a/welcome.png',v2/'screens/phone-a/form.png')
+  v2_data=json.loads((v2/'implementation-evidence.json').read_text())
+  del v2_data['pages']['form']['phone-b']
+  atomic(v2/'implementation-evidence.json',v2_data)
+  activate(self.config,'v2',v2)
+  report_v2=implementation_report(Project(self.config),'v2')
+  self.assertNotIn('phone-a',report_v2['pages'].get('form',{}))
+  self.assertIn('ios',report_v2['pages']['form']['phone-b']['platforms'])
+  self.assertEqual(report_v2['pages']['form']['phone-b']['platforms']['ios']['revision'],'v1')
  def test_live_preview_validation_and_confirmation_history(self):
   from tailorbird_rig.page_checks import snapshot,confirm
   root=self.root/'designs/v1'
