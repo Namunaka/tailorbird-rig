@@ -169,6 +169,56 @@ def validate_implementation_evidence(root, manifest):
                     raise ConfigError('Invalid platform exclusions: '+page+' / '+device)
                 _validate_exclusion(exc, page)
 
+def normalize_themes(raw):
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ConfigError('Expected themes object')
+    items = raw.get('items')
+    if not isinstance(items, list) or not items:
+        raise ConfigError('Expected non-empty themes.items list')
+    label = raw.get('label', '主题')
+    if not isinstance(label, str) or not label.strip():
+        raise ConfigError('Theme group requires a label')
+    seen_ids = set()
+    seen_prefixes = set()
+    normalized = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise ConfigError('Invalid theme entry')
+        tid = identifier(item.get('id'))
+        if tid in seen_ids:
+            raise ConfigError('Duplicate theme id: ' + tid)
+        seen_ids.add(tid)
+        tlabel = item.get('label')
+        if not isinstance(tlabel, str) or not tlabel.strip():
+            raise ConfigError('Theme requires a label: ' + tid)
+        prefix = item.get('prefix')
+        if not isinstance(prefix, str) or not prefix.strip():
+            raise ConfigError('Theme requires a non-empty prefix: ' + tid)
+        if prefix in seen_prefixes:
+            raise ConfigError('Duplicate theme prefix: ' + prefix)
+        seen_prefixes.add(prefix)
+        entry = {'id': tid, 'label': tlabel.strip(), 'prefix': prefix}
+        accent = item.get('accent')
+        if accent is not None:
+            if not isinstance(accent, str) or not re.fullmatch(r'#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?', accent.strip()):
+                raise ConfigError('Invalid theme accent color: ' + tid)
+            entry['accent'] = accent.strip()
+        for key in ('label_prefixes', 'label_suffixes'):
+            vals = item.get(key)
+            if vals is not None:
+                if not isinstance(vals, list) or any(not isinstance(v, str) or not v for v in vals):
+                    raise ConfigError(f'Invalid theme {key}: ' + tid)
+                entry[key] = vals
+        normalized.append(entry)
+    default_id = raw.get('default')
+    if default_id is None:
+        default_id = normalized[0]['id']
+    elif default_id not in seen_ids:
+        raise ConfigError('Unknown default theme: ' + str(default_id))
+    return {'label': label.strip(), 'default': default_id, 'items': normalized}
+
 class Project:
     def __init__(self, filename):
         self.filename = Path(filename).resolve()
@@ -190,6 +240,7 @@ class Project:
             raise ConfigError('Unknown current revision')
         self.prefix = self.raw.get('issue_prefix', 'RIG')
         identifier(self.prefix)
+        self.themes = normalize_themes(self.raw.get('themes'))
 
     def revision(self, ident=None):
         ident = ident or self.current
@@ -269,4 +320,5 @@ class Project:
                 'revision':revision,'currentRevision':self.current,
                 'revisions':[{'id':k,'label':v.get('label',k)} for k,v in self.revisions.items()],
                 'manifest':manifest,'groups':self.raw.get('groups',[]),'links':self.raw.get('links',[]),
+                'themes':self.themes,
                 'aliases':self.raw.get('aliases',{}),'storageKey':'tailorbird-rig:'+self.id+':'+__import__('hashlib').sha256(str(self.filename).encode()).hexdigest()[:12]}

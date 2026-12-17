@@ -5,6 +5,37 @@ var C,state,device,draw,resolveState,RIG;
  if(!response.ok)throw Error('项目配置无法加载');RIG=await response.json();C=RIG.manifest;C.labels ||= {};C.devices=C.devices.map(d=>({name:d.id,...d}));
  resolveState=s=>C.states.includes(s)?s:RIG.aliases[s]||s;
  const q=location.hash.slice(1).split('@');state=C.states.includes(resolveState(q[0]))?resolveState(q[0]):C.states[0];device=C.devices.some(d=>d.id===q[1])?q[1]:C.devices[0].id;
+ const stateSet=new Set(C.states);
+ const themeConfig=RIG.themes&&Array.isArray(RIG.themes.items)&&RIG.themes.items.length?RIG.themes:null;
+ const themesByPrefix=themeConfig?[...themeConfig.items].sort((a,b)=>b.prefix.length-a.prefix.length):[];
+ function stateTheme(pageId){
+  if(!themeConfig||typeof pageId!=='string')return null;
+  return themesByPrefix.find(item=>pageId.startsWith(item.prefix))||null;
+ }
+ function themeVariants(pageId){
+  const matched=stateTheme(pageId),variants=new Map();
+  if(!matched)return variants;
+  const base=pageId.slice(matched.prefix.length);
+  for(const item of themeConfig.items){
+   const candidate=item.prefix+base;
+   if(stateSet.has(candidate))variants.set(item.id,candidate);
+  }
+  return variants;
+ }
+ function sidebarLabel(pageId,isPaired){
+  let text=C.labels?.[pageId]||pageId;
+  if(!isPaired)return text;
+  const matched=stateTheme(pageId);
+  if(!matched)return text;
+  for(const prefix of matched.label_prefixes||[]){
+   if(text.startsWith(prefix)){text=text.slice(prefix.length);break}
+  }
+  for(const suffix of matched.label_suffixes||[]){
+   if(text.endsWith(suffix)){text=text.slice(0,-suffix.length);break}
+  }
+  return text.trim()||(C.labels?.[pageId]||pageId);
+ }
+ let preferredTheme=themeConfig?(stateTheme(state)?.id||themeConfig.default||themeConfig.items[0].id):null;
  document.title=RIG.title+' · '+RIG.revision+' | Tailorbird Rig';$('#project-title').textContent=RIG.title+' · '+RIG.revision;$('#project-description').textContent=RIG.description;
  for(const rev of RIG.revisions){const o=document.createElement('option');o.value=rev.id;o.textContent=rev.label;$('#revision').append(o)}$('#revision').value=RIG.revision;
  $('#revision').onchange=()=>{const id=$('#revision').value;location.assign(location.pathname+(id===RIG.currentRevision?'':'?revision='+encodeURIComponent(id))+location.hash)};
@@ -394,14 +425,100 @@ var C,state,device,draw,resolveState,RIG;
    attachReportPopup(control,report,lazyImages);
   }
  }
+ function renderThemes(){
+  const host=$('#themes');
+  if(!host)return;
+  if(!themeConfig){host.hidden=true;host.replaceChildren();return}
+  host.hidden=false;host.replaceChildren();
+  host.setAttribute('aria-label',themeConfig.label||'主题');
+  const currentTheme=stateTheme(state);
+  const variants=themeVariants(state);
+  const isShared=!currentTheme;
+  const isSingle=Boolean(currentTheme&&variants.size===1);
+  const head=document.createElement('div');head.className='theme-group-head';
+  const heading=document.createElement('span');heading.className='theme-group-label';heading.textContent=themeConfig.label||'主题';
+  head.append(heading);
+  if(isSingle||isShared){
+   const hint=document.createElement('small');hint.className='theme-group-hint';
+   hint.textContent=isSingle?'仅'+currentTheme.label:'通用';
+   head.append(hint);
+  }
+  const options=document.createElement('div');options.className='theme-options';
+  for(const item of themeConfig.items){
+   const b=document.createElement('button');b.type='button';b.dataset.theme=item.id;
+   if(item.accent)b.style.setProperty('--theme-accent',item.accent);
+   const available=isShared||variants.has(item.id);
+   const active=isShared?item.id===preferredTheme:item.id===currentTheme.id;
+   b.className=active?'active':'';
+   b.setAttribute('aria-pressed',String(active));
+   b.disabled=!available;
+   b.textContent=item.label;
+   b.title=!available?'当前页面暂无'+item.label+'主题':isShared?'当前页面不分主题；点击可将目录切换为'+item.label+'主题':'切换为'+item.label+'主题';
+   b.onclick=()=>{
+    if(!available)return;
+    $('#error').textContent='';
+    preferredTheme=item.id;
+    const target=variants.get(item.id);
+    if(target)state=target;
+    draw();
+   };
+   options.append(b);
+  }
+  host.append(head,options);
+ }
+ function resolveGroupEntries(rawStates,assigned){
+  const entries=[],seen=new Set();
+  const activeTheme=stateTheme(state),activeBase=activeTheme?state.slice(activeTheme.prefix.length):null;
+  for(const s of rawStates){
+   if(!stateSet.has(s))continue;
+   if(!themeConfig){
+    if(seen.has(s))continue;
+    seen.add(s);assigned.add(s);
+    entries.push({state:s,isPaired:false});
+    continue;
+   }
+   const matched=stateTheme(s);
+   const key=matched?'t:'+s.slice(matched.prefix.length):'s:'+s;
+   if(seen.has(key))continue;
+   seen.add(key);
+   if(matched){
+    const base=s.slice(matched.prefix.length);
+    const variants=themeVariants(s);
+    for(const v of variants.values())assigned.add(v);
+    let picked=variants.get(preferredTheme)||s;
+    if(activeTheme&&activeBase===base&&variants.has(activeTheme.id))picked=state;
+    entries.push({state:picked,isPaired:variants.size>1});
+   }else{
+    assigned.add(s);
+    entries.push({state:s,isPaired:false});
+   }
+  }
+  return entries;
+ }
  draw=function(){
   $('#states').replaceChildren();$('#devices').replaceChildren();
-  const assigned=new Set(),groups=RIG.groups.map(g=>({...g,states:g.states.filter(s=>C.states.includes(s))}));
-  for(const g of groups)for(const s of g.states)assigned.add(s);
-  const remaining=C.states.filter(s=>!assigned.has(s));if(remaining.length)groups.push({label:'设计页面',states:remaining});
-  for(const g of groups){if(!g.states.length)continue;const details=document.createElement('details'),summary=document.createElement('summary');summary.textContent=g.label;details.open=g.states.includes(state);details.append(summary);for(const s of g.states){const b=document.createElement('button');b.dataset.page=s;b.textContent=C.labels?.[s]||s;b.className=s===state?'active':'';b.onclick=()=>{$('#error').textContent='';state=s;draw()};decoratePageButton(b);details.append(b)}$('#states').append(details)}
+  const assigned=new Set(),groups=RIG.groups.map(g=>({label:g.label,entries:resolveGroupEntries(g.states,assigned)}));
+  const remaining=C.states.filter(s=>!assigned.has(s));
+  if(remaining.length)groups.push({label:'设计页面',entries:resolveGroupEntries(remaining,assigned)});
+  for(const g of groups){
+   if(!g.entries.length)continue;
+   const details=document.createElement('details'),summary=document.createElement('summary');
+   summary.textContent=g.label;details.open=g.entries.some(e=>e.state===state);details.append(summary);
+   for(const entry of g.entries){
+    const s=entry.state,b=document.createElement('button');
+    b.dataset.page=s;b.textContent=sidebarLabel(s,entry.isPaired);b.className=s===state?'active':'';
+    b.onclick=()=>{
+     $('#error').textContent='';state=s;
+     if(entry.isPaired&&stateTheme(s))preferredTheme=stateTheme(s).id;
+     draw();
+    };
+    decoratePageButton(b);details.append(b);
+   }
+   $('#states').append(details);
+  }
   for(const d of C.devices){const b=document.createElement('button');b.textContent=d.name||d.id;b.dataset.device=d.id;b.className=d.id===device?'active':'';b.setAttribute('aria-pressed',String(d.id===device));b.onclick=()=>{$('#error').textContent='';device=d.id;draw()};$('#devices').append(b)}
   decorateDevices();
+  renderThemes();
   $('#title').textContent=C.labels?.[state]||state;const d=C.devices.find(d=>d.id===device);$('#size').textContent=d.physicalW?`${d.physicalW} × ${d.physicalH} px · ${d.name} · ${RIG.revision}`:`${d.w} × ${d.h} 设计画幅 · ${d.name} · ${RIG.revision}`;
   const rel=(C.image_template||'screens/{device}/{state}.png').replace('{device}',device).replace('{state}',state);
   const url='/revisions/'+encodeURIComponent(RIG.revision)+'/'+rel.split('/').map(encodeURIComponent).join('/');$('#image').src=url;$('#image').alt=(C.labels?.[state]||state)+' · '+d.name;$('#raw').href=url;history.replaceState(null,'',location.pathname+location.search+'#'+state+'@'+device);
@@ -433,7 +550,11 @@ var C,state,device,draw,resolveState,RIG;
  window.addEventListener('hashchange',()=>{
   const [pageId,deviceId]=location.hash.slice(1).split('@');
   const target=resolveState(pageId);
-  if(C.states.includes(target))state=target;
+  if(C.states.includes(target)){
+   state=target;
+   const matched=stateTheme(state);
+   if(matched)preferredTheme=matched.id;
+  }
   if(C.devices.some(item=>item.id===deviceId))device=deviceId;
   draw();
  });

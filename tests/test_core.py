@@ -452,3 +452,22 @@ class AnimationAndGuardTests(unittest.TestCase):
    with patch.object(guard,'ROOT',root),patch.object(guard,'LOCK',root/'framework.lock.json'):
     guard.seal('fixture');self.assertTrue(guard.verify()['ok']);(root/'core.js').write_text('modified')
     with self.assertRaises(ValueError):guard.verify()
+ def test_themes_configuration_validation(self):
+  with tempfile.TemporaryDirectory() as t:
+   root=Path(t)/'project';shutil.copytree(Path(__file__).parents[1]/'tailorbird_rig/starter',root);config=root/'rig.json'
+   base=read(config,{})
+   self.assertIsNone(Project(config).public()['themes'])
+   valid={**base,'themes':{'label':'主题','default':'alpha','items':[
+    {'id':'alpha','label':'蓝主题','prefix':'alpha-','accent':'#1478ff','label_prefixes':['蓝 · ']},
+    {'id':'beta','label':'橙主题','prefix':'beta-','accent':'#ff6600','label_prefixes':['橙 · ']},
+   ]}}
+   atomic(config,valid)
+   pub=Project(config).public()['themes']
+   self.assertEqual(pub['default'],'alpha')
+   self.assertEqual([item['id'] for item in pub['items']],['alpha','beta'])
+   bad_accent={**base,'themes':{'items':[{'id':'a','label':'A','prefix':'a-','accent':'red'}]}}
+   atomic(config,bad_accent)
+   with self.assertRaisesRegex(ValueError,'accent'):Project(config)
+   bad_default={**base,'themes':{'default':'missing','items':[{'id':'a','label':'A','prefix':'a-'}]}}
+   atomic(config,bad_default)
+   with self.assertRaisesRegex(ValueError,'default'):Project(config)

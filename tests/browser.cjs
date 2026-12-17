@@ -415,6 +415,54 @@ const check=(name,pass)=>{checks.push({name,pass});if(!pass)throw Error(name)};
   await p.locator('#device-report-phone-a').getByText('鸿蒙直板已开发').isVisible());
  await p.locator('#states [data-page="welcome"]').click();
  check('ordinary design pages have no live canvas controls',await p.locator('.live-preview-frame').count()===0&&!(await p.locator('.live-preview-tools').isVisible()));
+ check('projects without themes keep the theme switcher hidden',await p.locator('#themes').isHidden());
+ // Theme switching beside the device selector with paired, single-theme, and shared states.
+ const themedRoot=path.join(project,'designs/v6');
+ fs.cpSync(liveRoot,themedRoot,{recursive:true});
+ const themedManifest=JSON.parse(fs.readFileSync(path.join(themedRoot,'coverage.json'),'utf8'));
+ for(const d of themedManifest.devices){
+  const dir=path.join(themedRoot,'screens',d.id);
+  fs.copyFileSync(path.join(dir,'welcome.png'),path.join(dir,'alpha-home.png'));
+  fs.copyFileSync(path.join(dir,'form.png'),path.join(dir,'beta-home.png'));
+  fs.copyFileSync(path.join(dir,'done.png'),path.join(dir,'alpha-only.png'));
+ }
+ themedManifest.states=['alpha-home','beta-home','alpha-only','welcome'];
+ themedManifest.labels={'alpha-home':'蓝 · 首页','beta-home':'橙 · 首页','alpha-only':'蓝 · 专属页','welcome':'通用页'};
+ delete themedManifest.live_previews;
+ fs.rmSync(path.join(themedRoot,'implementation-evidence.json'),{force:true});
+ fs.writeFileSync(path.join(themedRoot,'coverage.json'),JSON.stringify(themedManifest));
+ const themedCfg=JSON.parse(fs.readFileSync(config,'utf8'));
+ themedCfg.themes={label:'主题',default:'alpha',items:[
+  {id:'alpha',label:'蓝主题',prefix:'alpha-',accent:'#1478ff',label_prefixes:['蓝 · ']},
+  {id:'beta',label:'橙主题',prefix:'beta-',accent:'#ff6600',label_prefixes:['橙 · ']}
+ ]};
+ themedCfg.groups=[{label:'核心页面',states:['alpha-home','beta-home','alpha-only','welcome']}];
+ themedCfg.revisions.push({id:'v6',root:'designs/v6',label:'v6'});
+ themedCfg.current_revision='v6';
+ fs.writeFileSync(config,JSON.stringify(themedCfg));
+ await p.setViewportSize({width:1600,height:1050});
+ await p.goto(base+'/#alpha-home@phone-b');
+ await p.locator('#themes:not([hidden])').waitFor();
+ const devicesBox=await p.locator('#devices').boundingBox(),themesBox=await p.locator('#themes').boundingBox();
+ check('theme bar sits beside the device selector and deduplicates paired sidebar pages',
+  themesBox.x>=devicesBox.x+devicesBox.width&&Math.abs(themesBox.y-devicesBox.y)<8&&
+  await p.locator('#states button[data-page]').count()===3&&
+  await p.locator('#states button[data-page="alpha-home"]').textContent().then(t=>t.includes('首页')&&!t.includes('蓝 · ')));
+ await p.locator('#themes button[data-theme="beta"]').click();
+ check('switching theme keeps the same page and device while updating sidebar states',
+  p.url().endsWith('#beta-home@phone-b')&&
+  await p.locator('#title').textContent()==='橙 · 首页'&&
+  await p.locator('#states button[data-page="beta-home"].active').count()===1);
+ await p.locator('#states button[data-page="alpha-only"]').click();
+ check('single-theme page keeps its entry visible and disables unavailable themes',
+  p.url().endsWith('#alpha-only@phone-b')&&
+  await p.locator('#themes button[data-theme="alpha"]').getAttribute('aria-pressed')==='true'&&
+  await p.locator('#themes button[data-theme="beta"]').isDisabled());
+ await p.locator('#states button[data-page="welcome"]').click();
+ await p.locator('#themes button[data-theme="alpha"]').click();
+ check('shared page allows changing default sidebar theme without leaving the page',
+  p.url().endsWith('#welcome@phone-b')&&
+  await p.locator('#states button[data-page="alpha-home"]').count()===1);
  for(const width of [980,390]){await p.setViewportSize({width,height:844});check('responsive workspace '+width,await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))}
  check('no JavaScript errors',errors.length===0);fs.mkdirSync(path.join(root,'test-results'),{recursive:true});await p.screenshot({path:path.join(root,'test-results/browser-mobile.png')});fs.writeFileSync(path.join(root,'test-results/browser.json'),JSON.stringify({pass:true,checks},null,2));console.log(JSON.stringify({pass:true,checks:checks.length}));
 })().catch(e=>{console.error(e.stack);process.exitCode=1;fs.mkdirSync(path.join(root,'test-results'),{recursive:true});fs.writeFileSync(path.join(root,'test-results/browser.json'),JSON.stringify({pass:false,checks,error:e.message},null,2))}).finally(async()=>{if(browser)await browser.close();if(server)server.kill()});
