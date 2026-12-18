@@ -219,6 +219,80 @@ def normalize_themes(raw):
         raise ConfigError('Unknown default theme: ' + str(default_id))
     return {'label': label.strip(), 'default': default_id, 'items': normalized}
 
+def _validate_relative_html(url, context):
+    if (not isinstance(url, str) or '\\' in url or Path(url).is_absolute()
+        or any(part in {'', '.', '..'} for part in url.split('/'))
+        or not url.lower().endswith('.html') or url == 'index.html'):
+        raise ConfigError(context + ' requires a relative HTML path')
+    return url
+
+def _validate_theme_states(states_raw, themes, context):
+    if not isinstance(states_raw, dict) or not states_raw:
+        raise ConfigError('Invalid ' + context + ' states map')
+    valid_themes = {t['id'] for t in themes['items']} if themes else None
+    states_map = {}
+    for tid, sid in states_raw.items():
+        tid = identifier(tid)
+        if valid_themes is not None and tid not in valid_themes:
+            raise ConfigError('Unknown ' + context + ' theme: ' + tid)
+        states_map[tid] = identifier(sid)
+    return states_map
+
+def normalize_live_draft(raw, themes, mounts=None):
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ConfigError('Expected live_draft object')
+    ident = identifier(raw.get('id', 'live-draft'))
+    label = raw.get('label')
+    if not isinstance(label, str) or not label.strip():
+        raise ConfigError('live_draft requires a label')
+    url = _validate_relative_html(raw.get('url'), 'live_draft')
+    entry = {
+        'id': ident,
+        'label': label.strip(),
+        'url': url,
+        'section_label': raw.get('section_label', '静态设计稿').strip() if isinstance(raw.get('section_label', '静态设计稿'), str) and raw.get('section_label', '静态设计稿').strip() else '静态设计稿',
+        'prefer_static_pages': bool(raw.get('prefer_static_pages', False)),
+    }
+    desc = raw.get('description')
+    if desc is not None:
+        if not isinstance(desc, str):
+            raise ConfigError('Invalid live_draft description')
+        if desc.strip():
+            entry['description'] = desc.strip()
+    if raw.get('state') is not None:
+        entry['state'] = identifier(raw['state'])
+    if raw.get('states') is not None:
+        entry['states'] = _validate_theme_states(raw['states'], themes, 'live_draft')
+    if raw.get('tabs') is not None:
+        if not isinstance(raw['tabs'], dict) or not raw['tabs']:
+            raise ConfigError('Invalid live_draft tabs map')
+        mounts = mounts or {}
+        tabs = {}
+        for tab_id, cfg in raw['tabs'].items():
+            tab_id = identifier(tab_id)
+            if not isinstance(cfg, dict):
+                raise ConfigError('Invalid live_draft tab entry: ' + tab_id)
+            t_entry = {'url': _validate_relative_html(cfg.get('url'), 'live_draft tab ' + tab_id)}
+            if cfg.get('mount') is not None:
+                mname = identifier(cfg['mount'])
+                if mname not in mounts:
+                    raise ConfigError('Unknown live_draft tab mount: ' + mname)
+                t_entry['mount'] = mname
+            if cfg.get('state') is not None:
+                t_entry['state'] = identifier(cfg['state'])
+            if cfg.get('states') is not None:
+                t_entry['states'] = _validate_theme_states(cfg['states'], themes, 'live_draft tab ' + tab_id)
+            if cfg.get('return_tabs') is not None:
+                rt = cfg['return_tabs']
+                if not isinstance(rt, list) or any(not isinstance(x, str) for x in rt):
+                    raise ConfigError('Invalid live_draft return_tabs: ' + tab_id)
+                t_entry['return_tabs'] = [identifier(x) for x in rt]
+            tabs[tab_id] = t_entry
+        entry['tabs'] = tabs
+    return entry
+
 class Project:
     def __init__(self, filename):
         self.filename = Path(filename).resolve()
@@ -241,6 +315,7 @@ class Project:
         self.prefix = self.raw.get('issue_prefix', 'RIG')
         identifier(self.prefix)
         self.themes = normalize_themes(self.raw.get('themes'))
+        self.live_draft = normalize_live_draft(self.raw.get('live_draft'), self.themes, self.raw.get('mounts'))
 
     def revision(self, ident=None):
         ident = ident or self.current
@@ -315,10 +390,24 @@ class Project:
 
     def public(self, revision=None):
         revision = revision or self.current
-        _, manifest = self.revision(revision)
+        root, manifest = self.revision(revision)
+        live_draft = None
+        if self.live_draft and confined(root, self.live_draft['url']).is_file():
+            live_draft = dict(self.live_draft)
+            if live_draft.get('tabs'):
+                mounts = self.raw.get('mounts', {})
+                available_tabs = {}
+                for tid, cfg in live_draft['tabs'].items():
+                    base_dir = (self.base / mounts[cfg['mount']]).resolve() if cfg.get('mount') else root
+                    if confined(base_dir, cfg['url']).is_file():
+                        available_tabs[tid] = cfg
+                if available_tabs:
+                    live_draft['tabs'] = available_tabs
+                else:
+                    live_draft.pop('tabs', None)
         return {'id':self.id,'title':self.raw.get('title',self.id),'description':self.raw.get('description',''),
                 'revision':revision,'currentRevision':self.current,
                 'revisions':[{'id':k,'label':v.get('label',k)} for k,v in self.revisions.items()],
                 'manifest':manifest,'groups':self.raw.get('groups',[]),'links':self.raw.get('links',[]),
-                'themes':self.themes,
+                'themes':self.themes,'liveDraft':live_draft,
                 'aliases':self.raw.get('aliases',{}),'storageKey':'tailorbird-rig:'+self.id+':'+__import__('hashlib').sha256(str(self.filename).encode()).hexdigest()[:12]}

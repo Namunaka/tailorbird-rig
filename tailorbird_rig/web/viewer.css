@@ -136,3 +136,15 @@
  .stage-controls #devices{flex:1 1 100%}
  #themes:not([hidden]){width:100%}
 }
+
+.live-draft-section{margin-bottom:10px}
+#states .live-draft-btn{display:flex;flex-direction:column;gap:3px;width:100%;margin:0;padding:10px 12px;border:1px solid #355275;border-radius:10px;background:linear-gradient(135deg,#1b2c42,#182230);color:#edf4ff;text-align:left}
+#states .live-draft-btn:hover{background:linear-gradient(135deg,#223854,#1d2b3e);border-color:#5380b6}
+#states .live-draft-btn.active{background:#176dc4;border-color:#74b3ff;color:#fff;box-shadow:0 0 0 1px #74b3ff44}
+.live-draft-head{display:flex;align-items:center;gap:7px;font-size:13px;font-weight:650;line-height:1.4}
+.live-draft-head svg{width:16px;height:16px;flex:0 0 16px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round;color:#8cc0ff}
+#states .live-draft-btn.active .live-draft-head svg{color:#fff}
+.live-draft-desc{display:block;font-size:11px;line-height:1.4;color:#9eb3cc}
+#states .live-draft-btn.active .live-draft-desc{color:#dbeeff}
+.sidebar-section-divider{display:flex;align-items:center;gap:8px;margin:12px 2px 6px;color:#8392a6;font-size:11px;font-weight:650;letter-spacing:.04em}
+.sidebar-section-divider::after{content:"";flex:1;height:1px;background:#ffffff16}

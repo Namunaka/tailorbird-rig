@@ -463,6 +463,50 @@ const check=(name,pass)=>{checks.push({name,pass});if(!pass)throw Error(name)};
  check('shared page allows changing default sidebar theme without leaving the page',
   p.url().endsWith('#welcome@phone-b')&&
   await p.locator('#states button[data-page="alpha-home"]').count()===1);
+ // Standalone full interactive live_draft entry separated from static page groups, with tab bridge.
+ fs.mkdirSync(path.join(project,'extra-tab'),{recursive:true});
+ fs.writeFileSync(path.join(project,'extra-tab/cardio.html'),
+  '<!doctype html><meta charset="utf-8"><body style="margin:0;background:#111;color:#fff"><output id="cardio-out"></output><button data-act="tab-main" id="go-main">回主页</button><script>const q=new URLSearchParams(location.search);document.getElementById("cardio-out").textContent="cardio:"+q.get("page")+"@"+q.get("device")</script></body>');
+ fs.writeFileSync(path.join(themedRoot,'flow.html'),
+  '<!doctype html><meta charset="utf-8"><body style="margin:0;background:#111;color:#fff"><output id="flow-out"></output><button data-act="tab-cardio" id="go-cardio">有氧</button><button data-act="tab-main" id="tab-main">训练</button><script>const q=new URLSearchParams(location.search);const out=document.getElementById("flow-out");out.textContent=q.get("page")+"@"+q.get("device");document.getElementById("tab-main").onclick=()=>{out.textContent="returned:"+q.get("page")+"@"+q.get("device")};</script></body>');
+ themedManifest.live_previews={'alpha-home':'flow.html','beta-home':'flow.html'};
+ fs.writeFileSync(path.join(themedRoot,'coverage.json'),JSON.stringify(themedManifest));
+ themedCfg.mounts={...(themedCfg.mounts||{}),cardio:'extra-tab'};
+ themedCfg.live_draft={id:'live-draft',label:'完整动态设计稿',description:'全模块可交互原型',url:'flow.html',
+  states:{alpha:'alpha-home',beta:'beta-home'},
+  tabs:{'tab-cardio':{mount:'cardio',url:'cardio.html',states:{alpha:'alpha-cardio',beta:'beta-cardio'},return_tabs:['tab-main']}},
+  section_label:'静态设计稿',prefer_static_pages:true};
+ fs.writeFileSync(config,JSON.stringify(themedCfg));
+ await p.setViewportSize({width:1600,height:1050});
+ await p.goto(base+'/#alpha-home@phone-b');
+ await p.reload();
+ await p.locator('#live-draft-entry').waitFor();
+ const draftBox=await p.locator('#live-draft-entry').boundingBox(),firstGroupBox=await p.locator('#states details').first().boundingBox();
+ check('live draft entry sits above static groups and defaults regular pages to static view',
+  draftBox.y+draftBox.height<firstGroupBox.y&&
+  await p.locator('.sidebar-section-divider').textContent()==='静态设计稿'&&
+  await p.locator('.live-preview-frame').count()===0&&
+  await p.getByRole('button',{name:'试用交互稿'}).isVisible());
+ await p.locator('#live-draft-entry').click();
+ const mainDraftFrame=p.frameLocator('.live-preview-frame[data-draft-slot="main"]');
+ await mainDraftFrame.locator('#flow-out').getByText('alpha-home@phone-b',{exact:true}).waitFor();
+ check('live draft entry opens full interactive iframe directly and supports theme switching',
+  p.url().endsWith('#live-draft:alpha@phone-b')&&
+  await p.locator('#live-draft-entry.active').count()===1&&
+  await p.locator('#states details[open]').count()===0);
+ await mainDraftFrame.locator('#go-cardio').click();
+ const cardioFrame=p.frameLocator('.live-preview-frame[data-draft-slot="tab-cardio"]');
+ await cardioFrame.locator('#cardio-out').getByText('cardio:alpha-cardio@phone-b',{exact:true}).waitFor();
+ await p.locator('#themes button[data-theme="beta"]').click();
+ await cardioFrame.locator('#cardio-out').getByText('cardio:beta-cardio@phone-b',{exact:true}).waitFor();
+ check('switching theme inside bridged live draft tab preserves active tab and updates theme',
+  p.url().endsWith('#live-draft:beta@phone-b')&&
+  await p.locator('#title').textContent()==='完整动态设计稿 · 橙主题');
+ await cardioFrame.locator('#go-main').click();
+ await mainDraftFrame.locator('#flow-out').getByText('returned:beta-home@phone-b',{exact:true}).waitFor();
+ check('clicking return tab inside bridged draft switches back to main interactive draft',
+  await p.locator('.live-preview-frame[data-draft-slot="main"]').isVisible()&&
+  await p.locator('.live-preview-frame[data-draft-slot="tab-cardio"]').isHidden());
  for(const width of [980,390]){await p.setViewportSize({width,height:844});check('responsive workspace '+width,await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))}
  check('no JavaScript errors',errors.length===0);fs.mkdirSync(path.join(root,'test-results'),{recursive:true});await p.screenshot({path:path.join(root,'test-results/browser-mobile.png')});fs.writeFileSync(path.join(root,'test-results/browser.json'),JSON.stringify({pass:true,checks},null,2));console.log(JSON.stringify({pass:true,checks:checks.length}));
 })().catch(e=>{console.error(e.stack);process.exitCode=1;fs.mkdirSync(path.join(root,'test-results'),{recursive:true});fs.writeFileSync(path.join(root,'test-results/browser.json'),JSON.stringify({pass:false,checks,error:e.message},null,2))}).finally(async()=>{if(browser)await browser.close();if(server)server.kill()});

@@ -22,17 +22,56 @@ class Handler(BaseHTTPRequestHandler):
         if policy:self.send_header('Content-Security-Policy',policy)
         self.send_header('Content-Length',str(len(body))); self.end_headers(); self.wfile.write(body)
 
-    def file(self, path, *, policy=None):
+    def file(self, path, *, policy=None, inject=None):
         if not path.is_file(): self.respond(404,{'error':'Not found'}); return
-        self.respond(200,path.read_bytes(),mimetypes.guess_type(path.name)[0] or 'application/octet-stream',policy=policy)
+        body=path.read_bytes()
+        if inject:
+            marker=b'</body>'
+            idx=body.lower().rfind(marker)
+            body=(body[:idx]+inject+body[idx:]) if idx>=0 else (body+inject)
+        self.respond(200,body,mimetypes.guess_type(path.name)[0] or 'application/octet-stream',policy=policy)
+
+    def _tab_bridge_bytes(self, routes):
+        if not routes: return None
+        script=(
+            "<script>(function(){"
+            "var r="+json.dumps(routes)+";"
+            "window.addEventListener('click',function(e){"
+            "var el=e.target&&e.target.closest?e.target.closest('[data-act]'):null;"
+            "if(!el)return;"
+            "var a=el.getAttribute('data-act');"
+            "if(r.indexOf(a)!==-1){e.preventDefault();e.stopImmediatePropagation();window.parent.postMessage({type:'tailorbird:tab',tab:a},'*');}"
+            "},true);"
+            "window.addEventListener('message',function(e){"
+            "var d=e.data;if(!d||d.type!=='tailorbird:select-tab'||typeof d.tab!=='string')return;"
+            "var t=document.querySelector('[data-act=\"'+d.tab.replace(/\"/g,'')+'\"]');"
+            "if(t)t.click();"
+            "});"
+            "})();</script>"
+        )
+        return script.encode('utf-8')
 
     def revision_file(self, root, manifest, relative):
         target=confined(root,relative)
         previews=manifest.get('live_previews',{})
-        sandboxed=isinstance(previews,dict) and (
-            relative in previews.values() or target.relative_to(root).as_posix() in previews.values()
-        )
-        self.file(target,policy=LIVE_PREVIEW_POLICY if sandboxed else None)
+        draft=self.server.store.project.live_draft
+        rel_posix=target.relative_to(root).as_posix()
+        bridge_id=parse_qs(urlsplit(self.path).query).get('tab_bridge',[None])[0]
+        inject=None
+        is_draft_tab=False
+        if isinstance(draft,dict):
+            tabs=draft.get('tabs') or {}
+            if rel_posix==draft.get('url'):
+                is_draft_tab=True
+                if bridge_id=='main' and tabs:
+                    inject=self._tab_bridge_bytes(list(tabs.keys()))
+            elif bridge_id in tabs and not tabs[bridge_id].get('mount') and rel_posix==tabs[bridge_id].get('url'):
+                is_draft_tab=True
+                inject=self._tab_bridge_bytes(tabs[bridge_id].get('return_tabs') or [])
+        sandboxed=(isinstance(previews,dict) and (
+            relative in previews.values() or rel_posix in previews.values()
+        )) or is_draft_tab
+        self.file(target,policy=LIVE_PREVIEW_POLICY if sandboxed else None,inject=inject)
 
     @property
     def revision(self):
@@ -100,7 +139,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.revision_file(root,manifest,rel);return
             if path.startswith('/mount/'):
                 name,rel=path[7:].split('/',1);root=project.raw.get('mounts',{})[name]
-                self.file(confined(project.base/root,rel));return
+                target=confined(project.base/root,rel)
+                bridge_id=parse_qs(urlsplit(self.path).query).get('tab_bridge',[None])[0]
+                draft=project.live_draft
+                tabs=draft.get('tabs') if isinstance(draft,dict) else None
+                rel_posix=target.relative_to((project.base/root).resolve()).as_posix()
+                if tabs and bridge_id in tabs and tabs[bridge_id].get('mount')==name and rel_posix==tabs[bridge_id].get('url'):
+                    self.file(target,policy=LIVE_PREVIEW_POLICY,inject=self._tab_bridge_bytes(tabs[bridge_id].get('return_tabs') or []))
+                    return
+                self.file(target);return
             name,_,relative=path.lstrip('/').partition('/')
             if name in project.raw.get('mounts',{}):self.file(confined(project.base/project.raw['mounts'][name],relative));return
             self.respond(404,{'error':'Not found'})

@@ -4,9 +4,9 @@ var C,state,device,draw,resolveState,RIG;
  const response=await fetch('/api/project'+(params.has('revision')?'?revision='+encodeURIComponent(params.get('revision')):''));
  if(!response.ok)throw Error('项目配置无法加载');RIG=await response.json();C=RIG.manifest;C.labels ||= {};C.devices=C.devices.map(d=>({name:d.id,...d}));
  resolveState=s=>C.states.includes(s)?s:RIG.aliases[s]||s;
- const q=location.hash.slice(1).split('@');state=C.states.includes(resolveState(q[0]))?resolveState(q[0]):C.states[0];device=C.devices.some(d=>d.id===q[1])?q[1]:C.devices[0].id;
  const stateSet=new Set(C.states);
  const themeConfig=RIG.themes&&Array.isArray(RIG.themes.items)&&RIG.themes.items.length?RIG.themes:null;
+ const liveDraft=RIG.liveDraft&&typeof RIG.liveDraft.url==='string'?RIG.liveDraft:null;
  const themesByPrefix=themeConfig?[...themeConfig.items].sort((a,b)=>b.prefix.length-a.prefix.length):[];
  function stateTheme(pageId){
   if(!themeConfig||typeof pageId!=='string')return null;
@@ -35,7 +35,29 @@ var C,state,device,draw,resolveState,RIG;
   }
   return text.trim()||(C.labels?.[pageId]||pageId);
  }
- let preferredTheme=themeConfig?(stateTheme(state)?.id||themeConfig.default||themeConfig.items[0].id):null;
+ function liveDraftState(themeId){
+  if(!liveDraft)return C.states[0];
+  const mapped=themeId&&liveDraft.states?.[themeId];
+  if(mapped&&stateSet.has(mapped))return mapped;
+  if(liveDraft.state&&stateSet.has(liveDraft.state))return liveDraft.state;
+  const firstMapped=liveDraft.states&&Object.values(liveDraft.states).find(s=>stateSet.has(s));
+  return firstMapped||C.states[0];
+ }
+ function parseHashToken(token){
+  if(liveDraft&&(token===liveDraft.id||token.startsWith(liveDraft.id+':'))){
+   const suffix=token.includes(':')?token.slice(liveDraft.id.length+1):'';
+   const themeId=themeConfig&&themeConfig.items.some(t=>t.id===suffix)?suffix:null;
+   return {live:true,themeId};
+  }
+  const target=resolveState(token);
+  return {live:false,state:stateSet.has(target)?target:null};
+ }
+ const q=location.hash.slice(1).split('@');
+ const initial=parseHashToken(q[0]||'');
+ let liveDraftMode=initial.live;
+ let preferredTheme=themeConfig?(initial.themeId||(initial.state&&stateTheme(initial.state)?.id)||themeConfig.default||themeConfig.items[0].id):null;
+ state=liveDraftMode?liveDraftState(preferredTheme):(initial.state||C.states[0]);
+ device=C.devices.some(d=>d.id===q[1])?q[1]:C.devices[0].id;
  document.title=RIG.title+' · '+RIG.revision+' | Tailorbird Rig';$('#project-title').textContent=RIG.title+' · '+RIG.revision;$('#project-description').textContent=RIG.description;
  for(const rev of RIG.revisions){const o=document.createElement('option');o.value=rev.id;o.textContent=rev.label;$('#revision').append(o)}$('#revision').value=RIG.revision;
  $('#revision').onchange=()=>{const id=$('#revision').value;location.assign(location.pathname+(id===RIG.currentRevision?'':'?revision='+encodeURIComponent(id))+location.hash)};
@@ -90,6 +112,12 @@ var C,state,device,draw,resolveState,RIG;
   if(parts.some(part=>!part||part==='.'||part==='..'))return null;
   return '/revisions/'+encodeURIComponent(revision)+'/'+parts.map(encodeURIComponent).join('/');
  }
+ function mountUrl(mountName,path){
+  if(typeof mountName!=='string'||typeof path!=='string'||path.includes('\\'))return null;
+  const parts=path.split('/');
+  if(parts.some(part=>!part||part==='.'||part==='..'))return null;
+  return '/mount/'+encodeURIComponent(mountName)+'/'+parts.map(encodeURIComponent).join('/');
+ }
  const image = $('#image');
  const workspace = image.closest('.review-workspace');
  const comparison = $('#simulator-comparison');
@@ -106,26 +134,109 @@ var C,state,device,draw,resolveState,RIG;
  previewTools.append(previewToggle, previewReplay, previewHint);
  workspace.before(previewTools);
  let previewFrame, previewUrl, previewDevice, previewKey, showLive;
+ const draftFrames = new Map();
+ let activeDraftTab = null;
 
- function fitPreview() {
-  if (!previewFrame) return;
+ function clearPreviewFrames() {
+  previewFrame?.remove();
+  previewFrame = null;
+  for (const frame of draftFrames.values()) frame.remove();
+  draftFrames.clear();
+ }
+
+ function sizeFrame(frame) {
+  if (!frame || !previewDevice) return;
   const width = Math.ceil(previewDevice.w);
   const height = Math.ceil(previewDevice.h);
   const scale = Math.min(image.clientWidth / width, image.clientHeight / height);
-  previewFrame.style.width = width + 'px';
-  previewFrame.style.height = height + 'px';
-  previewFrame.style.left = (image.clientWidth - width * scale) / 2 + 'px';
-  previewFrame.style.top = (image.clientHeight - height * scale) / 2 + 'px';
-  previewFrame.style.transform = 'scale(' + scale + ')';
+  frame.style.width = width + 'px';
+  frame.style.height = height + 'px';
+  frame.style.left = (image.clientWidth - width * scale) / 2 + 'px';
+  frame.style.top = (image.clientHeight - height * scale) / 2 + 'px';
+  frame.style.transform = 'scale(' + scale + ')';
  }
+
+ function fitPreview() {
+  sizeFrame(previewFrame);
+  for (const frame of draftFrames.values()) sizeFrame(frame);
+ }
+
+ function draftTabConfig(tabId) {
+  return tabId && liveDraft?.tabs?.[tabId] ? liveDraft.tabs[tabId] : null;
+ }
+
+ function draftTabState(tabId) {
+  const cfg = draftTabConfig(tabId);
+  if (!cfg) return state;
+  const mapped = preferredTheme && cfg.states?.[preferredTheme];
+  return mapped || cfg.state || (cfg.states && Object.values(cfg.states)[0]) || state;
+ }
+
+ function ensureDraftFrame(slotKey) {
+  let frame = draftFrames.get(slotKey);
+  if (frame) return frame;
+  const stage = image.closest('.review-stage');
+  if (!stage) return null;
+  const isMain = slotKey === 'main';
+  const cfg = isMain ? null : draftTabConfig(slotKey);
+  const baseUrl = isMain
+   ? evidenceUrl(liveDraft.url)
+   : (cfg?.mount ? mountUrl(cfg.mount, cfg.url) : evidenceUrl(cfg?.url));
+  if (!baseUrl) return null;
+  frame = document.createElement('iframe');
+  frame.className = 'live-preview-frame';
+  frame.dataset.draftSlot = slotKey;
+  frame.title = liveDraft.label + ' · 交互预览';
+  frame.setAttribute('sandbox', 'allow-scripts');
+  const query = new URLSearchParams({ page: isMain ? state : draftTabState(slotKey), device });
+  if (liveDraft.tabs) query.set('tab_bridge', isMain ? 'main' : slotKey);
+  frame.src = baseUrl + '?' + query;
+  image.after(frame);
+  draftFrames.set(slotKey, frame);
+  sizeFrame(frame);
+  return frame;
+ }
+
+ function showDraftSlot(slotKey, selectTabOnMain = null) {
+  activeDraftTab = slotKey === 'main' ? null : slotKey;
+  const target = ensureDraftFrame(slotKey);
+  if (!target) return;
+  for (const [k, f] of draftFrames.entries()) f.hidden = k !== slotKey;
+  previewFrame = target;
+  sizeFrame(target);
+  if (slotKey === 'main' && selectTabOnMain) {
+   const send = () => target.contentWindow?.postMessage({ type: 'tailorbird:select-tab', tab: selectTabOnMain }, '*');
+   if (target.dataset.loaded === '1') send();
+   else target.addEventListener('load', send, { once: true });
+  }
+  if (!target.dataset.loadWired) {
+   target.dataset.loadWired = '1';
+   target.addEventListener('load', () => { target.dataset.loaded = '1'; });
+  }
+ }
+
+ window.addEventListener('message', event => {
+  if (!liveDraftMode || !liveDraft?.tabs) return;
+  const data = event.data;
+  if (!data || data.type !== 'tailorbird:tab' || typeof data.tab !== 'string') return;
+  const fromFrame = [...draftFrames.entries()].find(([, f]) => f.contentWindow === event.source);
+  if (!fromFrame) return;
+  if (liveDraft.tabs[data.tab]) {
+   showDraftSlot(data.tab);
+  } else {
+   showDraftSlot('main', data.tab);
+  }
+ });
 
  function showPreviewMode() {
   previewTools.hidden = !previewUrl;
-  const live = Boolean(previewUrl && (showLive ?? comparison.hidden));
+  const defaultLive = liveDraftMode ? true : (liveDraft?.prefer_static_pages ? false : comparison.hidden);
+  const live = Boolean(previewUrl && (liveDraftMode || (showLive ?? defaultLive)));
   workspace.classList.toggle('show-live-preview', live);
   if (!live) {
-   previewFrame?.remove();
-   previewFrame = null;
+   clearPreviewFrames();
+  } else if (liveDraftMode) {
+   showDraftSlot(activeDraftTab && draftTabConfig(activeDraftTab) ? activeDraftTab : 'main');
   } else if (!previewFrame && image.closest('.review-stage')) {
    previewFrame = document.createElement('iframe');
    previewFrame.className = 'live-preview-frame';
@@ -135,27 +246,27 @@ var C,state,device,draw,resolveState,RIG;
    image.after(previewFrame);
    fitPreview();
   }
+  previewToggle.hidden = liveDraftMode;
   previewToggle.textContent = live ? '查看静态图' : '试用交互稿';
   previewReplay.hidden = !previewFrame;
-  previewHint.textContent = live ? '在设计稿一侧直接操作。' : '当前机型的静态参考图。';
+  previewHint.textContent = liveDraftMode ? '完整动态设计稿 · 可直接在画布内完整操作。' : live ? '在设计稿一侧直接操作。' : '当前机型的静态参考图。';
  }
 
  previewToggle.onclick = () => { showLive = !workspace.classList.contains('show-live-preview'); showPreviewMode(); };
  previewReplay.onclick = () => {
   if (!previewFrame) return;
-  previewFrame.remove();
-  previewFrame = null;
+  clearPreviewFrames();
   showPreviewMode();
  };
  new ResizeObserver(fitPreview).observe(image);
 
  function updatePreview(currentDevice) {
-  const key = state + '@' + device;
+  const key = (liveDraftMode ? 'live-draft:' : '') + state + '@' + device;
   if (previewKey === key) return;
-  previewFrame?.remove();
-  previewFrame = null;
+  if (!liveDraftMode) activeDraftTab = null;
+  clearPreviewFrames();
   previewKey = key;
-  previewUrl = evidenceUrl(C.live_previews?.[state]);
+  previewUrl = evidenceUrl(liveDraftMode ? liveDraft.url : C.live_previews?.[state]);
   previewDevice = currentDevice;
   showLive = undefined;
   showPreviewMode();
@@ -182,6 +293,13 @@ var C,state,device,draw,resolveState,RIG;
   return entry.screenshot?entry:null;
  }
  function showComparison(){
+  if(liveDraftMode){
+   comparison.hidden=true;
+   workspace.classList.remove('has-comparison');
+   simulatorImage.removeAttribute('src');
+   simulatorRaw.removeAttribute('href');
+   return;
+  }
   const entry=comparisonEntry(state,device);
   const screenshot=entry&&evidenceUrl(entry.screenshot,entry.revision);
   comparison.hidden=!screenshot;
@@ -431,10 +549,18 @@ var C,state,device,draw,resolveState,RIG;
   if(!themeConfig){host.hidden=true;host.replaceChildren();return}
   host.hidden=false;host.replaceChildren();
   host.setAttribute('aria-label',themeConfig.label||'主题');
-  const currentTheme=stateTheme(state);
-  const variants=themeVariants(state);
-  const isShared=!currentTheme;
-  const isSingle=Boolean(currentTheme&&variants.size===1);
+  let variants,currentTheme,isShared,isSingle;
+  if(liveDraftMode&&liveDraft?.states){
+   variants=new Map(Object.entries(liveDraft.states).filter(([,s])=>stateSet.has(s)));
+   currentTheme=themeConfig.items.find(t=>t.id===preferredTheme&&variants.has(t.id))||themeConfig.items.find(t=>variants.has(t.id))||null;
+   isShared=variants.size===0;
+   isSingle=Boolean(currentTheme&&variants.size===1);
+  }else{
+   currentTheme=stateTheme(state);
+   variants=themeVariants(state);
+   isShared=!currentTheme;
+   isSingle=Boolean(currentTheme&&variants.size===1);
+  }
   const head=document.createElement('div');head.className='theme-group-head';
   const heading=document.createElement('span');heading.className='theme-group-label';heading.textContent=themeConfig.label||'主题';
   head.append(heading);
@@ -468,7 +594,7 @@ var C,state,device,draw,resolveState,RIG;
  }
  function resolveGroupEntries(rawStates,assigned){
   const entries=[],seen=new Set();
-  const activeTheme=stateTheme(state),activeBase=activeTheme?state.slice(activeTheme.prefix.length):null;
+  const activeTheme=liveDraftMode?null:stateTheme(state),activeBase=activeTheme?state.slice(activeTheme.prefix.length):null;
   for(const s of rawStates){
    if(!stateSet.has(s))continue;
    if(!themeConfig){
@@ -497,18 +623,42 @@ var C,state,device,draw,resolveState,RIG;
  }
  draw=function(){
   $('#states').replaceChildren();$('#devices').replaceChildren();
+  if(liveDraft){
+   const wrap=document.createElement('div');wrap.className='live-draft-section';
+   const btn=document.createElement('button');btn.type='button';btn.id='live-draft-entry';btn.dataset.liveDraft='true';
+   btn.className='live-draft-btn'+(liveDraftMode?' active':'');
+   btn.setAttribute('aria-pressed',String(liveDraftMode));
+   const top=document.createElement('span');top.className='live-draft-head';
+   top.innerHTML='<svg aria-hidden="true"><use href="#tool-motion"/></svg>';
+   const titleSpan=document.createElement('span');titleSpan.textContent=liveDraft.label;top.append(titleSpan);
+   btn.append(top);
+   if(liveDraft.description){
+    const sub=document.createElement('small');sub.className='live-draft-desc';sub.textContent=liveDraft.description;
+    btn.append(sub);
+   }
+   btn.onclick=()=>{
+    $('#error').textContent='';
+    liveDraftMode=true;
+    state=liveDraftState(preferredTheme);
+    draw();
+   };
+   wrap.append(btn);
+   const divider=document.createElement('div');divider.className='sidebar-section-divider';
+   divider.textContent=liveDraft.section_label||'静态设计稿';
+   $('#states').append(wrap,divider);
+  }
   const assigned=new Set(),groups=RIG.groups.map(g=>({label:g.label,entries:resolveGroupEntries(g.states,assigned)}));
   const remaining=C.states.filter(s=>!assigned.has(s));
   if(remaining.length)groups.push({label:'设计页面',entries:resolveGroupEntries(remaining,assigned)});
   for(const g of groups){
    if(!g.entries.length)continue;
    const details=document.createElement('details'),summary=document.createElement('summary');
-   summary.textContent=g.label;details.open=g.entries.some(e=>e.state===state);details.append(summary);
+   summary.textContent=g.label;details.open=!liveDraftMode&&g.entries.some(e=>e.state===state);details.append(summary);
    for(const entry of g.entries){
     const s=entry.state,b=document.createElement('button');
-    b.dataset.page=s;b.textContent=sidebarLabel(s,entry.isPaired);b.className=s===state?'active':'';
+    b.dataset.page=s;b.textContent=sidebarLabel(s,entry.isPaired);b.className=!liveDraftMode&&s===state?'active':'';
     b.onclick=()=>{
-     $('#error').textContent='';state=s;
+     $('#error').textContent='';liveDraftMode=false;state=s;
      if(entry.isPaired&&stateTheme(s))preferredTheme=stateTheme(s).id;
      draw();
     };
@@ -519,15 +669,21 @@ var C,state,device,draw,resolveState,RIG;
   for(const d of C.devices){const b=document.createElement('button');b.textContent=d.name||d.id;b.dataset.device=d.id;b.className=d.id===device?'active':'';b.setAttribute('aria-pressed',String(d.id===device));b.onclick=()=>{$('#error').textContent='';device=d.id;draw()};$('#devices').append(b)}
   decorateDevices();
   renderThemes();
-  $('#title').textContent=C.labels?.[state]||state;const d=C.devices.find(d=>d.id===device);$('#size').textContent=d.physicalW?`${d.physicalW} × ${d.physicalH} px · ${d.name} · ${RIG.revision}`:`${d.w} × ${d.h} 设计画幅 · ${d.name} · ${RIG.revision}`;
+  const activeThemeLabel=themeConfig?.items.find(t=>t.id===preferredTheme)?.label;
+  $('#title').textContent=liveDraftMode?(liveDraft.label+(activeThemeLabel?' · '+activeThemeLabel:'')):(C.labels?.[state]||state);
+  const d=C.devices.find(d=>d.id===device);$('#size').textContent=d.physicalW?`${d.physicalW} × ${d.physicalH} px · ${d.name} · ${RIG.revision}`:`${d.w} × ${d.h} 设计画幅 · ${d.name} · ${RIG.revision}`;
   const rel=(C.image_template||'screens/{device}/{state}.png').replace('{device}',device).replace('{state}',state);
-  const url='/revisions/'+encodeURIComponent(RIG.revision)+'/'+rel.split('/').map(encodeURIComponent).join('/');$('#image').src=url;$('#image').alt=(C.labels?.[state]||state)+' · '+d.name;$('#raw').href=url;history.replaceState(null,'',location.pathname+location.search+'#'+state+'@'+device);
+  const url='/revisions/'+encodeURIComponent(RIG.revision)+'/'+rel.split('/').map(encodeURIComponent).join('/');
+  $('#image').src=url;$('#image').alt=(liveDraftMode?liveDraft.label:(C.labels?.[state]||state))+' · '+d.name;
+  $('#raw').href=url;$('#raw').hidden=liveDraftMode;
+  const hashPage=liveDraftMode?(liveDraft.id+(preferredTheme?':'+preferredTheme:'')):state;
+  history.replaceState(null,'',location.pathname+location.search+'#'+hashPage+'@'+device);
   showComparison();
   updatePreview(d);
   updatePageDocs();
   renderPageDevelopmentSummary();
  };
- const arrows={ArrowUp:['#states [data-page]',-1],ArrowDown:['#states [data-page]',1],
+ const arrows={ArrowUp:['#states [data-live-draft],#states [data-page]',-1],ArrowDown:['#states [data-live-draft],#states [data-page]',1],
                ArrowLeft:['#devices [data-device]',-1],ArrowRight:['#devices [data-device]',1]};
  document.addEventListener('keydown',e=>{
   const step=arrows[e.key];
@@ -548,10 +704,15 @@ var C,state,device,draw,resolveState,RIG;
   active.scrollIntoView({block:'nearest',inline:'nearest'});
  });
  window.addEventListener('hashchange',()=>{
-  const [pageId,deviceId]=location.hash.slice(1).split('@');
-  const target=resolveState(pageId);
-  if(C.states.includes(target)){
-   state=target;
+  const [pageToken,deviceId]=location.hash.slice(1).split('@');
+  const parsed=parseHashToken(pageToken||'');
+  if(parsed.live){
+   liveDraftMode=true;
+   if(parsed.themeId)preferredTheme=parsed.themeId;
+   state=liveDraftState(preferredTheme);
+  }else if(parsed.state){
+   liveDraftMode=false;
+   state=parsed.state;
    const matched=stateTheme(state);
    if(matched)preferredTheme=matched.id;
   }

@@ -471,3 +471,23 @@ class AnimationAndGuardTests(unittest.TestCase):
    bad_default={**base,'themes':{'default':'missing','items':[{'id':'a','label':'A','prefix':'a-'}]}}
    atomic(config,bad_default)
    with self.assertRaisesRegex(ValueError,'default'):Project(config)
+ def test_live_draft_configuration_validation(self):
+  with tempfile.TemporaryDirectory() as t:
+   root=Path(t)/'project';shutil.copytree(Path(__file__).parents[1]/'tailorbird_rig/starter',root);config=root/'rig.json'
+   base=read(config,{})
+   self.assertIsNone(Project(config).public()['liveDraft'])
+   (root/'designs/v1/flow.html').write_text('<!doctype html><title>flow</title>')
+   valid={**base,'themes':{'items':[{'id':'a','label':'A','prefix':'a-'}]},
+          'live_draft':{'id':'full-flow','label':'完整动态设计稿','description':'全模块可点','url':'flow.html',
+                        'states':{'a':'welcome'},'section_label':'静态设计稿','prefer_static_pages':True}}
+   atomic(config,valid)
+   pub=Project(config).public()['liveDraft']
+   self.assertEqual(pub['id'],'full-flow')
+   self.assertTrue(pub['prefer_static_pages'])
+   bad_url={**base,'live_draft':{'label':'完整动态设计稿','url':'../escape.html'}}
+   atomic(config,bad_url)
+   with self.assertRaisesRegex(ValueError,'relative HTML'):Project(config)
+   bad_theme={**base,'themes':{'items':[{'id':'a','label':'A','prefix':'a-'}]},
+              'live_draft':{'label':'完整动态设计稿','url':'flow.html','states':{'missing':'welcome'}}}
+   atomic(config,bad_theme)
+   with self.assertRaisesRegex(ValueError,'theme'):Project(config)
