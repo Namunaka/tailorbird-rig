@@ -508,5 +508,15 @@ const check=(name,pass)=>{checks.push({name,pass});if(!pass)throw Error(name)};
   await p.locator('.live-preview-frame[data-draft-slot="main"]').isVisible()&&
   await p.locator('.live-preview-frame[data-draft-slot="tab-cardio"]').isHidden());
  for(const width of [980,390]){await p.setViewportSize({width,height:844});check('responsive workspace '+width,await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))}
+ const editRoot=path.join(project,'designs/same-design-edit');fs.cpSync(themedRoot,editRoot,{recursive:true});
+ const beforeEdit=JSON.parse(fs.readFileSync(config,'utf8'));const beforeId=beforeEdit.current_revision;
+ const beforeRevision=beforeEdit.revisions.find(r=>r.id===beforeId);beforeRevision.design_version='V5';
+ fs.writeFileSync(config,JSON.stringify(beforeEdit));
+ cp.execFileSync(python,['-m','tailorbird_rig','iterate',config,'--root',editRoot],{cwd:root});
+ await p.waitForFunction(()=>document.querySelector('#project-title').textContent.endsWith(' · V5'));
+ check('draft update follows in same tab with stable public design version',
+  (await p.title()).includes(' · V5 |')&&await p.locator('#revision').inputValue()!==beforeId&&
+  await p.locator('#revision option:checked').textContent()==='V5 · 设计调整');
+ check('draft update keeps old design snapshot available',await p.locator('#revision option[value="'+beforeId+'"]').count()===1);
  check('no JavaScript errors',errors.length===0);fs.mkdirSync(path.join(root,'test-results'),{recursive:true});await p.screenshot({path:path.join(root,'test-results/browser-mobile.png')});fs.writeFileSync(path.join(root,'test-results/browser.json'),JSON.stringify({pass:true,checks},null,2));console.log(JSON.stringify({pass:true,checks:checks.length}));
 })().catch(e=>{console.error(e.stack);process.exitCode=1;fs.mkdirSync(path.join(root,'test-results'),{recursive:true});fs.writeFileSync(path.join(root,'test-results/browser.json'),JSON.stringify({pass:false,checks,error:e.message},null,2))}).finally(async()=>{if(browser)await browser.close();if(server)server.kill()});

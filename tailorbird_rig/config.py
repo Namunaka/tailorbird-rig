@@ -407,6 +407,8 @@ class Project:
                     live_draft.pop('tabs', None)
         return {'id':self.id,'title':self.raw.get('title',self.id),'description':self.raw.get('description',''),
                 'revision':revision,'currentRevision':self.current,
+                'designVersion':self.revisions[revision].get('design_version',revision),
+                'designStatus':self.revisions[revision].get('design_status','draft'),
                 'revisions':[{'id':k,'label':v.get('label',k)} for k,v in self.revisions.items()],
                 'manifest':manifest,'groups':self.raw.get('groups',[]),'links':self.raw.get('links',[]),
                 'themes':self.themes,'liveDraft':live_draft,

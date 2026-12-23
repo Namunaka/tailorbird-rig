@@ -248,3 +248,16 @@ Modules: `config.py` handles configuration and path boundaries; `store.py` feedb
 ## License
 
 The framework is [MIT licensed](LICENSE). Bundled lottie-web retains its [MIT license](tailorbird_rig/web/vendor/lottie-LICENSE.md). Connecting your own designs, assets, and feedback does not change their ownership or licensing.
+
+
+## Stable design versions during exploration
+
+Keep the public design version unchanged while exploring the same feature. Use immutable internal revisions to preserve source images and feedback. A page review confirmation is separate from explicit product finalization.
+
+```sh
+tailorbird-rig iterate PROJECT --root NEW_DRAFT_DIRECTORY
+tailorbird-rig finalize PROJECT --confirmation 'User explicitly finalized this design'
+tailorbird-rig publish PROJECT --revision v2 --root NEW_VERSION_DIRECTORY --new-version
+```
+
+Set `version_policy` to `draft-until-final` to reject new versions before finalization. `iterate` retains `design_version`, uses a separate snapshot directory and updates the existing browser tab. `finalize` records the user's statement without incrementing the version. Existing projects retain legacy publishing compatibility. Content-based review and implementation inheritance still apply to each snapshot. Agent handoffs include this policy.

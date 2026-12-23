@@ -58,7 +58,7 @@ var C,state,device,draw,resolveState,RIG;
  let preferredTheme=themeConfig?(initial.themeId||(initial.state&&stateTheme(initial.state)?.id)||themeConfig.default||themeConfig.items[0].id):null;
  state=liveDraftMode?liveDraftState(preferredTheme):(initial.state||C.states[0]);
  device=C.devices.some(d=>d.id===q[1])?q[1]:C.devices[0].id;
- document.title=RIG.title+' · '+RIG.revision+' | Tailorbird Rig';$('#project-title').textContent=RIG.title+' · '+RIG.revision;$('#project-description').textContent=RIG.description;
+ document.title=RIG.title+' · '+(RIG.designVersion||RIG.revision)+' | Tailorbird Rig';$('#project-title').textContent=RIG.title+' · '+(RIG.designVersion||RIG.revision);$('#project-description').textContent=RIG.description;
  for(const rev of RIG.revisions){const o=document.createElement('option');o.value=rev.id;o.textContent=rev.label;$('#revision').append(o)}$('#revision').value=RIG.revision;
  $('#revision').onchange=()=>{const id=$('#revision').value;location.assign(location.pathname+(id===RIG.currentRevision?'':'?revision='+encodeURIComponent(id))+location.hash)};
  const safeLink=u=>typeof u==='string'&&((u.startsWith('/')&&!u.startsWith('//'))||/^https?:\/\//.test(u));

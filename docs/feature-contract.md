@@ -112,3 +112,16 @@
 ```
 
 两类条目使用固定 ID、可读名称和相对于资源目录的 HTML 演示路径。可附 `description`、`notes` 及带 `label` 和 `path` 的 `resources`。条目支持哈希直达和重置。演示嵌入脚本沙箱，项目资料、实现和示例数据由项目维护。能力组件应记录适用页面、输入、输出事件和可演示的业务状态，基础元素与设计 tokens 仍归公共元素集。
+
+
+## Stable design versions during exploration
+
+同一功能反复调整、用户尚未明确定稿时，设计版本号保持不变。内部修订 ID 仅用于来源追溯、批注和历史隔离，网页标题使用稳定的 `design_version`。页面检查确认不等于产品定稿。
+
+```sh
+tailorbird-rig iterate PROJECT --root NEW_DRAFT_DIRECTORY
+tailorbird-rig finalize PROJECT --confirmation '用户明确的定稿说明'
+tailorbird-rig publish PROJECT --revision NEW_VERSION --root NEW_VERSION_DIRECTORY --new-version
+```
+
+`iterate` 使用独立新稿目录且保持设计号；`finalize` 不递增编号。项目设置 `version_policy: "draft-until-final"` 后，未定稿时禁止用 publish 开新版；定稿后才能显式开启下一版。旧项目保留 publish 兼容行为。修订间仍按实际内容继承确认与开发进度，变更项待复查/重测；不覆盖旧稿来伪造历史。`feedback` 交接会带上以上规则。

@@ -37,7 +37,7 @@ tailorbird-rig start workspaces/demo/rig.json --port 18766
 1. 左侧选择页面，上方选择目标尺寸或折叠形态，可打开原图、切换历史版本。
 2. 在右侧打开当前页的技术文档、确认设计和查看项目进度。
 3. 将新反馈和截图直接发给对话。已有问题可通过「复制待处理问题」或「下载问题交接」交给设计 agent。
-4. Agent 处理反馈，记录结果与证据，并发布独立的新设计版本。
+4. Agent 处理反馈，记录结果与证据，并保存同版内部修订；明确定稿后才开启下一设计版。
 5. 跟随最新版的网页在原标签页更新，继续验稿。
 
 已有问题保留**页面 × 尺寸 × 版本**、源图 SHA256、附件与稳定编号，可从问题记录和交接入口查看。
@@ -250,3 +250,16 @@ node tests/browser.cjs
 ## 许可证
 
 框架采用 [MIT License](LICENSE)。lottie-web 保留其 [MIT 许可证](tailorbird_rig/web/vendor/lottie-LICENSE.md)。使用者的设计、素材和批注不会因为接入框架而改变权属或授权。
+
+
+## Stable design versions during exploration
+
+同一功能反复调整、用户尚未明确定稿时，设计版本号保持不变。内部修订 ID 仅用于来源追溯、批注和历史隔离，网页标题使用稳定的 `design_version`。页面检查确认不等于产品定稿。
+
+```sh
+tailorbird-rig iterate PROJECT --root NEW_DRAFT_DIRECTORY
+tailorbird-rig finalize PROJECT --confirmation '用户明确的定稿说明'
+tailorbird-rig publish PROJECT --revision NEW_VERSION --root NEW_VERSION_DIRECTORY --new-version
+```
+
+`iterate` 使用独立新稿目录且保持设计号；`finalize` 不递增编号。项目设置 `version_policy: "draft-until-final"` 后，未定稿时禁止用 publish 开新版；定稿后才能显式开启下一版。旧项目保留 publish 兼容行为。修订间仍按实际内容继承确认与开发进度，变更项待复查/重测；不覆盖旧稿来伪造历史。`feedback` 交接会带上以上规则。

@@ -41,6 +41,9 @@ def main():
     feed=sub.add_parser('feedback');feed.add_argument('project');feed.add_argument('--format',choices=['json','markdown'],default='markdown')
     feed.add_argument('--revision');feed.add_argument('--page');feed.add_argument('--device')
     rev=sub.add_parser('publish');rev.add_argument('project');rev.add_argument('--revision',required=True);rev.add_argument('--root',required=True)
+    rev.add_argument('--new-version',action='store_true',help='用户明确定稿后开启下一设计版')
+    draft=sub.add_parser('iterate',help='同一设计版本内保存调整，保留独立来源快照');draft.add_argument('project');draft.add_argument('--root',required=True)
+    final=sub.add_parser('finalize',help='记录用户明确的定稿，不递增版本号');final.add_argument('project');final.add_argument('--confirmation',required=True)
     issue=sub.add_parser('resolve');issue.add_argument('project');issue.add_argument('number',type=int);issue.add_argument('--resolution',required=True);issue.add_argument('--evidence',required=True);issue.add_argument('--status',default='已完成（设计）')
     guard=sub.add_parser('framework');guard.add_argument('action',choices=['verify','seal']);guard.add_argument('--maintenance',action='store_true');guard.add_argument('--reason',default='')
     lottie=sub.add_parser('lottie');ls=lottie.add_subparsers(dest='action',required=True)
@@ -97,7 +100,13 @@ def main():
             print(json.dumps(result,ensure_ascii=False,indent=2) if args.format=='json' else result['markdown'])
         elif args.command=='publish':
             from .workflow import activate
-            activate(args.project,args.revision,args.root);print('Published '+args.revision+'; refresh the existing browser tab')
+            activate(args.project,args.revision,args.root,new_version=args.new_version);print('Published '+args.revision+'; refresh the existing browser tab')
+        elif args.command=='iterate':
+            from .workflow import iterate
+            ident=iterate(args.project,args.root);print('Saved design adjustment '+ident+'; design version unchanged')
+        elif args.command=='finalize':
+            from .workflow import finalize
+            finalize(args.project,args.confirmation);print('Design finalized; design version unchanged')
         elif args.command=='resolve':
             from .workflow import update_issue
             update_issue(args.project,args.number,args.status,args.resolution,args.evidence);print('Updated issue '+str(args.number))

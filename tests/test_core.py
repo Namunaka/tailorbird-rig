@@ -31,6 +31,33 @@ class CoreTests(unittest.TestCase):
   self.assertEqual(handoff(self.config)['issues'][0]['number'],1)
   self.assertTrue(self.store.snapshot()['issues'][0]['status'].startswith('待处理'))
   self.store.apply(self.event('delete'));self.assertIn('撤回',self.store.snapshot()['issues'][0]['status'])
+ def test_design_iterations_keep_public_version_and_require_finalization(self):
+  from tailorbird_rig.workflow import iterate,finalize
+  data=Project(self.config).raw
+  data['version_policy']='draft-until-final'
+  data['revisions'][0]['design_version']='V1'
+  atomic(self.config,data)
+  new=self.root/'designs/edit-one';shutil.copytree(self.root/'designs/v1',new)
+  self.store.apply(self.add())
+  with self.assertRaisesRegex(ValueError,'iterate'):
+   activate(self.config,'v2',new)
+  ident=iterate(self.config,new)
+  self.assertEqual(Project(self.config).public()['designVersion'],'V1')
+  self.assertEqual(Project(self.config).current,ident)
+  self.assertEqual(self.store.snapshot()['marks'][0]['revision'],'v1')
+  self.assertIn('iterate',handoff(self.config)['version_guidance'])
+  another=self.root/'designs/edit-two';shutil.copytree(new,another)
+  second=iterate(self.config,another)
+  self.assertNotEqual(ident,second)
+  self.assertEqual(Project(self.config).public()['designVersion'],'V1')
+  with self.assertRaises(ValueError): iterate(self.config,another)
+  finalize(self.config,'用户明确说这个功能定稿')
+  self.assertEqual(Project(self.config).public()['designStatus'],'final')
+  with self.assertRaises(ValueError): iterate(self.config,self.root/'designs/other')
+  next_root=self.root/'designs/v2';shutil.copytree(new,next_root)
+  activate(self.config,'v2',next_root,new_version=True)
+  self.assertEqual(Project(self.config).public()['designVersion'],'V2')
+
  def test_revision_publication_and_isolation(self):
   self.store.apply(self.add());root=self.root/'designs/v2';shutil.copytree(self.root/'designs/v1',root)
   activate(self.config,'v2',root)
